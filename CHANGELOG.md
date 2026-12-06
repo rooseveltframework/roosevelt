@@ -1,3 +1,8 @@
+## 0.34.9
+
+- Fixed `sitemap.file` writing `robots.txt` into the public folder only once, so that later edits to the file `sitemap.robotsTxt` names, or a new `sitemap.baseUrl`, never reached it. Roosevelt now remembers the `robots.txt` it wrote and writes it again while it is unedited; one the app put there itself, or one edited by hand since, is still left alone. A `robots.txt` written by an earlier version has no such record, so delete it once to have it written again.
+- Updated dependencies.
+
 ## 0.34.8
 
 - Breaking: Moved the debug markup shown on error pages in development mode from `app.get('debugMarkup')` to `res.locals.debugMarkup`.
