@@ -443,6 +443,33 @@ describe('sitemap', () => {
       assert.ok(output.includes('Sitemap: https://example.com/sitemap.xml'), output)
     })
 
+    it('writes the robots.txt again when what it is written from changes, as long as it is still the one roosevelt wrote', async () => {
+      const build = () => roosevelt(config({ sitemap: { file: true, baseUrl: 'https://example.com', robotsTxt: 'mvc/views/robots.txt' } })).initServer()
+      const written = () => fs.readFileSync(path.join(publicDir, 'robots.txt'), 'utf8')
+      fs.outputFileSync(path.join(appDir, 'mvc/views/robots.txt'), 'User-agent: *\nDisallow: /one\n')
+      await build()
+      assert.strictEqual(written(), 'User-agent: *\nDisallow: /one\n\nSitemap: https://example.com/sitemap.xml\n')
+
+      // an edit to the file the robotsTxt param names reaches the public folder on the next build
+      fs.outputFileSync(path.join(appDir, 'mvc/views/robots.txt'), 'User-agent: *\nDisallow: /two\n')
+      await build()
+      assert.strictEqual(written(), 'User-agent: *\nDisallow: /two\n\nSitemap: https://example.com/sitemap.xml\n')
+
+      // but once the written file is edited by hand, it is the app's own, and stays as it is
+      fs.outputFileSync(path.join(publicDir, 'robots.txt'), 'User-agent: *\nDisallow: /mine\n')
+      fs.outputFileSync(path.join(appDir, 'mvc/views/robots.txt'), 'User-agent: *\nDisallow: /three\n')
+      await build()
+      assert.strictEqual(written(), 'User-agent: *\nDisallow: /mine\n')
+    })
+
+    it('writes the robots.txt again when it was deleted', async () => {
+      const build = () => roosevelt(config({ sitemap: { file: true, baseUrl: 'https://example.com' } })).initServer()
+      await build()
+      fs.rmSync(path.join(publicDir, 'robots.txt'))
+      await build()
+      assert.strictEqual(fs.readFileSync(path.join(publicDir, 'robots.txt'), 'utf8'), 'User-agent: *\nDisallow:\n\nSitemap: https://example.com/sitemap.xml\n')
+    })
+
     it('writes nothing, and says why, without a baseUrl', async () => {
       writePage('about.html')
       captureLogs.start()
