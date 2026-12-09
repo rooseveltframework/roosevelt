@@ -71,7 +71,7 @@
     "standard": "17.1.2",
     "stylus": "0.64.0",
     "supertest": "7.3.2",
-    "teddy": "2.3.4",
+    "teddy": "2.3.5",
     "webpack": "5.113.0"
   },
   "repository": {
