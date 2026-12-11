@@ -1,6 +1,7 @@
 {
   "name": "roosevelt",
   "description": "🧸 MVC web framework for Node.js designed to make Express easier to use.",
+  "version": "0.34.9",
   "author": "Roosevelt Framework Team <rooseveltframework@gmail.com>",
   "contributors": [
     {
@@ -8,16 +9,25 @@
       "url": "https://github.com/rooseveltframework/roosevelt/graphs/contributors"
     }
   ],
-  "version": "0.34.9",
-  "files": [
-    "*.md",
-    "config.js",
-    "defaultErrorPages",
-    "lib",
-    "roosevelt.js"
-  ],
-  "homepage": "https://rooseveltframework.org/docs/latest/get-started/",
   "license": "CC-BY-4.0",
+  "homepage": "https://rooseveltframework.org/docs/latest/get-started/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rooseveltframework/roosevelt.git"
+  },
+  "funding": "https://www.paypal.com/donate/?hosted_button_id=2L2X8GRXZCGJ6",
+  "keywords": [
+    "roosevelt.js",
+    "teddy.js",
+    "node.js",
+    "roosevelt",
+    "teddy",
+    "mvc",
+    "Express",
+    "Express.js",
+    "framework",
+    "web framework"
+  ],
   "main": "roosevelt.js",
   "bin": {
     "roosevelt-generate-certs": "lib/scripts/certsGenerator.js",
@@ -25,6 +35,13 @@
     "roosevelt-generate-session-secret": "lib/scripts/sessionSecretGenerator.js",
     "roosevelt-migrate-config": "lib/scripts/migrateConfig.js"
   },
+  "files": [
+    "*.md",
+    "config.js",
+    "defaultErrorPages",
+    "lib",
+    "roosevelt.js"
+  ],
   "engines": {
     "node": ">=22.20.0"
   },
@@ -74,30 +91,13 @@
     "teddy": "2.3.4",
     "webpack": "5.113.0"
   },
-  "repository": {
-    "type": "git",
-    "url": "git://github.com/rooseveltframework/roosevelt.git"
-  },
-  "keywords": [
-    "roosevelt.js",
-    "teddy.js",
-    "node.js",
-    "roosevelt",
-    "teddy",
-    "mvc",
-    "Express",
-    "Express.js",
-    "framework",
-    "web framework"
-  ],
   "scripts": {
-    "coverage": "c8 --reporter=text --reporter=lcov node --import ./test/util/testSetup.js --test --test-reporter=spec --test-timeout=60000 \"test/*.js\"",
     "lint": "standard",
     "lint-fix": "standard --fix",
     "test": "node --import ./test/util/testSetup.js --test --test-reporter=spec --test-timeout=60000 \"test/*.js\"",
     "test-debug": "node --inspect-brk --import ./test/util/testSetup.js --test --test-reporter=spec --test-concurrency=1 --test-timeout=0 \"test/*.js\"",
     "test-package": "node lib/scripts/packageSmokeTest.js",
-    "test-trust-store": "node --import ./test/util/testSetup.js --test --test-reporter=spec --test-timeout=60000 \"test/osTrustStore.js\""
-  },
-  "funding": "https://www.paypal.com/donate/?hosted_button_id=2L2X8GRXZCGJ6"
+    "test-trust-store": "node --import ./test/util/testSetup.js --test --test-reporter=spec --test-timeout=60000 \"test/osTrustStore.js\"",
+    "coverage": "c8 --reporter=text --reporter=lcov node --import ./test/util/testSetup.js --test --test-reporter=spec --test-timeout=60000 \"test/*.js\""
+  }
 }

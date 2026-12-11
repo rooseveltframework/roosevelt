@@ -12,7 +12,7 @@ These features are only available in development mode.
 
   Files your app would not commit are skipped too: Roosevelt's own list of things like `node_modules`, `.DS_Store`, and `Thumbs.db`, plus whatever your `.gitignore` names. Naming a folder there skips everything inside it, which is worth doing for anything your own build steps generate inside your statics, since editing it would otherwise start another rebuild.
 
-  Controllers and models are not watched. Changing those means restarting the process, which is what a process watcher such as [nodemon](https://nodemon.io) is for, and Roosevelt cannot reload code it has already loaded. If you use one alongside this feature, it is worth narrowing it to your server-side files so that editing a stylesheet no longer restarts your whole app.
+  Controllers and models are not watched. Changing those means restarting the process, which is what Node's built-in [`--watch`](https://nodejs.org/api/cli.html#--watch) mode is for, and Roosevelt cannot reload code it has already loaded. The app generator's development scripts run your app with `node --watch` for this reason. If you use a watcher that watches whole directories alongside this feature, it is worth narrowing it to your server-side files so that editing a stylesheet no longer restarts your whole app.
 
   Only the static files whose sources actually changed are rebuilt, unless `incrementalBuilds` is disabled. When the edited file is a page, only that page is rendered again. Editing a stylesheet, script, or image renders no pages, while editing anything in your views or in `additionalPaths`, such as a layout or a content file, renders every page, since Roosevelt cannot tell which pages use it.
 
