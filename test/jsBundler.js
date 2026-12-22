@@ -212,11 +212,17 @@ describe('js bundler', () => {
       // roosevelt does not ship bundlers, so this is what an app that names one without installing it should see
       //
       // rollup has to be hidden rather than simply left out, because it really is installed here as a dev dependency these tests use
+      //
+      // it is hidden from the step that finds a module's file, since that is one both node and bun let a test replace
       const Module = require('module')
-      const realLoad = Module._load
-      Module._load = function (request, ...rest) {
-        if (request === 'rollup') throw Object.assign(new Error("Cannot find module 'rollup'"), { code: 'MODULE_NOT_FOUND' })
-        return realLoad.call(this, request, ...rest)
+      const realResolveFilename = Module._resolveFilename
+      let hidden = false
+      Module._resolveFilename = function (request, ...rest) {
+        if (request === 'rollup') {
+          hidden = true
+          throw Object.assign(new Error("Cannot find module 'rollup'"), { code: 'MODULE_NOT_FOUND' })
+        }
+        return realResolveFilename.call(this, request, ...rest)
       }
 
       let captured = ''
@@ -238,13 +244,40 @@ describe('js bundler', () => {
           captured = captureLogs.stop()
         }
       } finally {
-        Module._load = realLoad
+        Module._resolveFilename = realResolveFilename
       }
 
+      assert.ok(hidden, 'rollup was loaded without being looked for, so this test did not hide it')
       assert.ok(captured.includes('failed to include your JS bundler'), `expected a missing bundler error, got: ${JSON.stringify(captured.slice(0, 300))}`)
       assert.ok(captured.includes('rollup'), 'the error should name the module the app needs to install')
       assert.ok(captured.includes('JS bundling has been disabled'), 'bundling should be switched off rather than crashing the app')
     })
+  })
+
+  it('should write every output of a rollup config that has more than one', async () => {
+    fs.outputFileSync(path.join(appDir, 'statics/js/entry.js'), 'export const greeting = "hi"\n')
+    const outputs = ['public/js/module.js', 'public/js/nested/common.js'].map(file => path.join(appDir, file))
+    const build = () => captureInit({
+      ...appConfig,
+      logging: { methods: { http: false, warn: false, verbose: false } },
+      js: {
+        sourcePath: 'js',
+        bundler: { enable: true, module: 'rollup' },
+        bundles: [{ config: { input: path.join(appDir, 'statics/js/entry.js'), output: [{ file: outputs[0], format: 'es' }, { file: outputs[1], format: 'cjs', sourcemap: true }] } }]
+      }
+    })
+
+    const captured = await build()
+    assert.match(fs.readFileSync(outputs[0], 'utf8'), /export \{ greeting \}/, captured)
+    assert.match(fs.readFileSync(outputs[1], 'utf8'), /exports\.greeting = greeting/, captured)
+    assert.strictEqual(fs.pathExistsSync(outputs[0] + '.map'), false, 'an output that does not say whether to have a source map should go by the mode')
+    assert.ok(fs.pathExistsSync(outputs[1] + '.map'), 'one that says to have a source map should have one')
+
+    // both are remembered as having been built from the entry, so losing either one builds them again
+    assert.strictEqual((await build()).includes('writing new JS file'), false, 'nothing changed, so nothing should be built')
+    fs.removeSync(outputs[1])
+    await build()
+    assert.ok(fs.pathExistsSync(outputs[1]))
   })
 
   // roosevelt installs none of these; they are dev dependencies here for the same reason less, sass, and stylus are

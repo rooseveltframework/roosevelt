@@ -4,6 +4,7 @@ const assert = require('assert')
 const fs = require('fs-extra')
 const path = require('path')
 const roosevelt = require('../roosevelt')
+const walk = require('../lib/tools/walkFiles')
 
 // a file roosevelt built from a source that has since been deleted used to be left behind, and went on being served
 //
@@ -11,6 +12,7 @@ const roosevelt = require('../roosevelt')
 describe('outputs of deleted sources', () => {
   const appDir = path.join(__dirname, 'app/staleOutputs')
   const publicDir = path.join(appDir, 'public')
+  const otherDir = path.join(__dirname, 'app/staleOutputsCopy') // where the tests put a copy of the app, or a symlink to it
 
   function config (overrides = {}) {
     return {
@@ -38,6 +40,7 @@ describe('outputs of deleted sources', () => {
   const exists = file => fs.pathExistsSync(path.join(appDir, file))
 
   beforeEach(() => {
+    fs.rmSync(otherDir, { recursive: true, force: true })
     fs.rmSync(appDir, { recursive: true, force: true })
     write('source/nested/keep.txt', 'keep')
     write('source/nested/gone.txt', 'gone')
@@ -53,6 +56,7 @@ describe('outputs of deleted sources', () => {
   })
 
   after(() => {
+    fs.rmSync(otherDir, { recursive: true, force: true })
     fs.rmSync(appDir, { recursive: true, force: true })
   })
 
@@ -75,6 +79,23 @@ describe('outputs of deleted sources', () => {
     await build()
 
     assert.strictEqual(exists('public/single.txt'), false, 'the copy of the deleted source should have been removed')
+  })
+
+  it('should tidy up after a version of roosevelt that named the build cache entry of a copy for its destination alone', async () => {
+    const cacheFile = path.join(appDir, '.build/buildCache.json')
+    await build()
+    const cache = fs.readJsonSync(cacheFile)
+    const renamed = Object.entries(cache.artifacts).map(([key, entry]) => key.startsWith('copy:') ? [key.slice(key.lastIndexOf(path.join(appDir, 'public'))), entry] : [key, entry])
+    assert.ok(renamed.some(([key]) => key === path.join(appDir, 'public/nested')), 'the test did not find an entry to rename')
+    fs.writeJsonSync(cacheFile, { artifacts: Object.fromEntries(renamed), fingerprint: 'an older version' }) // such a version did not note the app's folder in the cache either
+
+    remove('source/nested/gone.txt')
+    await build()
+
+    assert.strictEqual(exists('public/nested/gone.txt'), false, 'a file deleted before updating should still be removed')
+    assert.ok(exists('public/nested/keep.txt'))
+    assert.ok(exists('public/single.txt'))
+    assert.strictEqual(Object.keys(fs.readJsonSync(cacheFile).artifacts).includes(path.join(appDir, 'public/nested')), false, 'the old entry should be gone')
   })
 
   it('should remove a page whose source was deleted', async () => {
@@ -187,6 +208,52 @@ describe('outputs of deleted sources', () => {
     await build({ html: { sourcePath: 'pages', minifier: { enable: false } } })
 
     assert.strictEqual(exists('public/gone.html'), false)
+  })
+
+  it('should still remove outputs that are outside the app\'s folder after a config change', async () => {
+    const copy = [{ source: 'source/nested', dest: '../staleOutputsCopy/nested' }]
+    await build({ copy })
+    assert.ok(exists('../staleOutputsCopy/nested/gone.txt'), 'the first build should have copied the file')
+
+    remove('source/nested/gone.txt')
+    await build({ copy, html: { sourcePath: 'pages', minifier: { enable: false } } })
+
+    assert.strictEqual(exists('../staleOutputsCopy/nested/gone.txt'), false, 'the copy of the deleted file should have been removed')
+    assert.ok(exists('../staleOutputsCopy/nested/keep.txt'), 'the copy of a file that still exists should be kept')
+  })
+
+  // the cache lists files by their full paths, and copying an app's folder copies the cache in its build folder too
+  for (const version of ['this version', 'a version that did not note which folder it was for']) {
+    it(`should not remove files of the app that this one was copied from, going by a cache made by ${version}`, async () => {
+      const contents = () => Object.fromEntries(walk.sync(appDir).map(file => [file, fs.readFileSync(file, 'utf8')]))
+      await build()
+      const original = contents()
+      assert.ok(Object.keys(original).includes(path.join(publicDir, 'css/gone.css')), 'the first build should have compiled the stylesheet')
+
+      fs.copySync(appDir, otherDir)
+      if (version !== 'this version') {
+        const cacheFile = path.join(otherDir, '.build/buildCache.json')
+        const { fingerprint, artifacts } = fs.readJsonSync(cacheFile)
+        fs.writeJsonSync(cacheFile, { fingerprint, artifacts })
+      }
+      fs.removeSync(path.join(otherDir, 'statics/css/gone.less'))
+      write('../staleOutputsCopy/statics/css/main.less', '.fromTheCopy { color: green; }\n')
+      await build({ appDir: otherDir })
+
+      assert.deepStrictEqual(contents(), original, 'building the copy should have left every file of the original as it was')
+      assert.match(fs.readFileSync(path.join(otherDir, 'public/css/main.css'), 'utf8'), /fromTheCopy/, 'the copy should have been built from its own files')
+    })
+  }
+
+  it('should keep what it has just built when the app is started from another path to the same folder', async () => {
+    await build()
+    const built = walk.sync(publicDir)
+    fs.ensureSymlinkSync(appDir, otherDir, 'junction')
+
+    for (const dir of [otherDir, appDir]) {
+      await build({ appDir: dir })
+      assert.deepStrictEqual(walk.sync(publicDir), built, `starting the app from ${dir} should not have removed anything`)
+    }
   })
 
   it('should remove nothing when incremental builds are disabled', async () => {

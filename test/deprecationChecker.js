@@ -483,6 +483,29 @@ describe('deprecation checker', () => {
       assert.strictEqual((await captureChecks({ js: { bundler: { enable: true, module: 'esbuild' }, customBundlerFunction: () => {} } })).includes('not in your dependencies'), false)
     })
 
+    it('should say what to change in a helmet config that helmet 9 refuses', async () => {
+      const captured = await captureChecks({ helmet: { referrerPolicy: { policy: '' }, hsts: { maxAge: 6307200000 } } })
+
+      assert.ok(captured.includes('Your `helmet` config has settings that helmet 9 no longer accepts'), `expected a helmet warning, got: ${JSON.stringify(captured.slice(0, 300))}`)
+      assert.ok(captured.includes('`helmet.referrerPolicy.policy` is an empty string'), 'each setting should be named')
+      assert.ok(captured.includes('`helmet.hsts.maxAge` is longer than 100 years'), 'each setting should be named')
+    })
+
+    it('should stay quiet about a helmet config that helmet 9 accepts, or that is turned off', async () => {
+      const accepted = {
+        contentSecurityPolicy: { directives: { 'default-src': "'self'", 'img-src': ["'self'"], 'script-src': new Set(["'self'"]), 'form-action': null } },
+        referrerPolicy: { policy: ['no-referrer', 'same-origin'] },
+        hsts: { maxAge: 3153600000 },
+        noSniff: true,
+        xPoweredBy: false
+      }
+      assert.doesNotThrow(() => require('helmet')(accepted))
+
+      for (const helmet of [undefined, false, true, {}, { contentSecurityPolicy: false, referrerPolicy: false, hsts: true }, accepted]) {
+        assert.strictEqual((await captureChecks({ helmet })).includes('`helmet`'), false, JSON.stringify(helmet))
+      }
+    })
+
     it('should warn when a bundler config file loads terser-webpack-plugin the app does not have', async () => {
       fs.outputFileSync(path.join(appDir, 'webpack.config.js'), "const TerserPlugin = require('terser-webpack-plugin')\nmodule.exports = { optimization: { minimizer: [new TerserPlugin()] } }\n")
 

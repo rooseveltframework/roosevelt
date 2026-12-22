@@ -104,7 +104,7 @@ describe('method params', () => {
     await rooseveltApp.startServer()
     const logs = captureLogs.peek()
     assert.ok(logs.includes(`Roosevelt Express failed to load 404 controller file: ${notFound}`), `expected the 404 loading error naming the file, got: ${logs.slice(0, 500)}`)
-    assert.ok(logs.includes('SyntaxError'), 'the underlying error should be shown too')
+    assert.match(logs, /Unexpected end of (input|file)/, 'the underlying error should be shown too') // node and bun word it differently, and only node calls it a SyntaxError
     assert.ok(!logs.includes('Roosevelt Express failed to load controller file'), 'the custom 404 page should not also be loaded as an ordinary controller')
   })
 })

@@ -155,6 +155,104 @@ describe('static page generator', () => {
     })
   })
 
+  // rendering every page on every start takes a while on a large site, so a page is left as the last build made it when rendering it again would make the same thing
+  describe('rendering only what has changed since the last build', () => {
+    // builds the site and hands back which pages were rendered while it did
+    async function build (params = {}) {
+      const rendered = []
+      await roosevelt({
+        ...appConfig,
+        ...params,
+        onBeforeStatics: app => {
+          const engine = app.get('view: html')
+          app.set('view: html', (file, ...rest) => {
+            rendered.push(file)
+            return engine(file, ...rest)
+          })
+          params.onBeforeStatics?.(app)
+        }
+      }).initServer()
+      return rendered.sort()
+    }
+
+    // a page whose model gets its data from a file in the app that roosevelt has no way of knowing about, and one that has no model
+    function writeSite () {
+      fs.outputFileSync(path.join(appDir, 'content.txt'), 'one')
+      writePage('about.html', '<p>about</p>')
+      writePage('index.html', '<p>{text}</p>')
+      writePage('index.js', `module.exports = async () => ({ text: await require('fs/promises').readFile(${JSON.stringify(path.join(appDir, 'content.txt'))}, 'utf8'), made: new Date(0) })`)
+    }
+
+    it('should not render anything again when nothing has changed', async () => {
+      writeSite()
+
+      assert.deepStrictEqual(await build(), ['about.html', 'index.html'])
+      assert.deepStrictEqual(await build(), [])
+      assert.strictEqual(readPage('index.html'), '<p>one</p>')
+      assert.deepStrictEqual(await build(), [], 'a build that rendered nothing should leave the next one knowing as much as it did')
+    })
+
+    it('should render the pages whose models get different data, even though no file they are made from has been edited', async () => {
+      writeSite()
+      await build()
+
+      fs.outputFileSync(path.join(appDir, 'content.txt'), 'two')
+
+      assert.deepStrictEqual(await build(), ['index.html'])
+      assert.strictEqual(readPage('index.html'), '<p>two</p>')
+      assert.strictEqual(readPage('about.html'), '<p>about</p>')
+      assert.deepStrictEqual(await build(), [])
+    })
+
+    it('should render the pages again when the data the app gives all of them is different', async () => {
+      writePage('index.html', '<p>{year}</p>')
+      const inYear = year => ({ onBeforeStatics: app => { app.locals.year = year } })
+      await build(inYear(2026))
+
+      assert.deepStrictEqual(await build(inYear(2026)), [])
+      assert.deepStrictEqual(await build(inYear(2027)), ['index.html'])
+      assert.strictEqual(readPage('index.html'), '<p>2027</p>')
+    })
+
+    // a function given to a page can do something different every time, and there is no telling without rendering it
+    it('should always render a page that is given something that is not plain data', async () => {
+      writePage('index.html', '<p>a page</p>')
+      class Thing {}
+      const circular = {}
+      circular.self = circular
+
+      for (const [name, value] of Object.entries({ function: () => 1, symbol: Symbol('a'), instance: new Thing(), map: new Map(), bigint: 1n, circular })) {
+        const params = { onBeforeStatics: app => { app.locals.nested = { in: [value] } } }
+        await build(params)
+        assert.deepStrictEqual(await build(params), ['index.html'], name)
+      }
+    })
+
+    // the app names these paths because its pages are built from what is in them
+    it('should render the pages again when a file in one of the watchStatics.additionalPaths was edited', async () => {
+      const params = { watchStatics: { additionalPaths: ['content'] } }
+      fs.outputFileSync(path.join(appDir, 'content/post.html'), '<p>one</p>')
+      fs.outputFileSync(path.join(appDir, 'content/.DS_Store'), 'one')
+      writePage('index.html', '<include src="../../content/post"></include>')
+      await build(params)
+      assert.strictEqual(readPage('index.html'), '<p>one</p>')
+
+      fs.outputFileSync(path.join(appDir, 'content/.DS_Store'), 'two')
+      assert.deepStrictEqual(await build(params), [], 'a file that is never watched should make no difference')
+
+      fs.outputFileSync(path.join(appDir, 'content/post.html'), '<p>two</p>')
+      assert.deepStrictEqual(await build(params), ['index.html'])
+      assert.strictEqual(readPage('index.html'), '<p>two</p>')
+    })
+
+    it('should render every page on every build when incrementalBuilds is off', async () => {
+      writeSite()
+      await build({ incrementalBuilds: false })
+
+      assert.deepStrictEqual(await build({ incrementalBuilds: false }), ['about.html', 'index.html'])
+    })
+  })
+
   it('should let a page include a layout from the app\'s views by the name a controller would use, before any request', async () => {
     const viewsDir = path.join(appDir, 'mvc/views')
     fs.ensureDirSync(path.join(viewsDir, 'layouts'))

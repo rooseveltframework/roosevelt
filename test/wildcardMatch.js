@@ -53,6 +53,28 @@ describe('wildcard matching', () => {
       assert.strictEqual(wildcardMatch('/api/foo', ['!/api/bar']), false, 'a rule like this must not exempt every other route')
     })
 
+    it('should match a rule with a leading exclamation point against that same string only', () => {
+      assert.strictEqual(wildcardMatch('!/api/bar', ['!/api/bar']), true)
+      assert.strictEqual(wildcardMatch('/api/bar', ['!/api/bar']), false)
+    })
+
+    // node and bun disagree on the next few by default, so these hold them to the same answers
+    it('should not match a name that starts with a dot unless the rule spells the dot out', () => {
+      assert.strictEqual(wildcardMatch('/.env', ['/*']), false)
+      assert.strictEqual(wildcardMatch('/api/.hidden/foo', ['/api/**']), false)
+      assert.strictEqual(wildcardMatch('/.well-known/.hidden', ['/.well-known/*']), false, 'a dot in one part of the rule should not cover another')
+      assert.strictEqual(wildcardMatch('/.well-known/foo', ['/.well-known/*']), true)
+      assert.strictEqual(wildcardMatch('/.env', ['/{.env,foo}']), true)
+    })
+
+    it('should not count a trailing slash as something for a wildcard to match', () => {
+      assert.strictEqual(wildcardMatch('/api/', ['/api/*']), false)
+      assert.strictEqual(wildcardMatch('/', ['/*']), false)
+      assert.strictEqual(wildcardMatch('/', ['*']), false)
+      assert.strictEqual(wildcardMatch('/api/', ['/api']), true)
+      assert.strictEqual(wildcardMatch('/api/', ['/api/**']), true)
+    })
+
     it('should not match a route that merely starts with the rule', () => {
       assert.strictEqual(wildcardMatch('/webhooks/evil', ['/webhook']), false)
     })

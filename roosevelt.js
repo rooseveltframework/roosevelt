@@ -19,12 +19,25 @@ function networkAddress () {
   return external ? external.address : '127.0.0.1'
 }
 
+// where the app is when it does not set appDir, which is the folder of the file that loaded roosevelt
+//
+// node only says which file that was when it used require, so for one that used import it is the folder of the file the process was started with instead
+function defaultAppDir () {
+  if (module.parent?.filename) return path.dirname(module.parent.filename)
+  try {
+    return path.dirname(require.resolve(process.argv[1]))
+  } catch {
+    return process.cwd() // the process was not started with a file, such as when its code was given to it with --eval
+  }
+}
+
 const roosevelt = (options = {}, schema) => {
-  options.appDir = options.appDir || path.dirname(module.parent.filename) // appDir is either specified by the user or sourced from the parent require
+  options.appDir = options.appDir || defaultAppDir()
   const connections = {}
   let httpServer
   let httpsServer
   let initialized = false
+  let initFailure = null // what stopped the app from being initialized, kept in an object since an app can throw anything, undefined included
   let checkConnectionsTimeout
   let resolveShutdown // settles the promise stopServer returned, from wherever the shutdown finishes
   let shutdownFinished = false // a shutdown finishes once, however many connections close after it has
@@ -66,9 +79,20 @@ const roosevelt = (options = {}, schema) => {
 
   async function initServer (args) {
     if (args) throw new Error('Roosevelt\'s initServer method does not take arguments. You may have meant to pass parameters to Roosevelt\'s constructor instead.')
+
+    // an app that failed to initialize is left with only some of its middleware and routes, and cannot go through it again without adding those twice, so every later attempt fails the way the first one did rather than starting a server that is missing the rest
+    if (initFailure) throw initFailure.reason
     if (initialized) return
     initialized = true
+    try {
+      await initialize()
+    } catch (reason) {
+      initFailure = { reason }
+      throw reason
+    }
+  }
 
+  async function initialize () {
     // configure logger with params
     logger = new Logger(params.logging)
 
@@ -119,8 +143,8 @@ const roosevelt = (options = {}, schema) => {
     if (params.makeBuildArtifacts === 'staticsOnly') logger.info('💭', `Building ${appName} static site in ${appEnv} mode...`.bold)
     else logger.info('💭', `Starting ${appName} in ${appEnv} mode...`.bold)
 
-    // generate express session secret
-    if (params.expressSession && params.makeBuildArtifacts !== 'staticsOnly' && !fs.pathExistsSync(path.join(params.secretsPath, 'sessionSecret.json'))) sessionSecretGenerator(params.secretsPath)
+    // generate express session secret, unless the app has its own, since it would never be used and an app can be running from somewhere it is not allowed to write to
+    if (params.expressSession && params.expressSession.secret == null && params.makeBuildArtifacts !== 'staticsOnly' && !fs.pathExistsSync(path.join(params.secretsPath, 'sessionSecret.json'))) sessionSecretGenerator(params.secretsPath)
 
     // assign individual keys to connections when opened so they can be destroyed gracefully
     function mapConnections (conn) {
@@ -194,7 +218,7 @@ const roosevelt = (options = {}, schema) => {
         if (checkIfExists) {
           const certPath = path.join(params.secretsPath, certParam)
           try {
-            const stats = await fs.lstat(certPath)
+            const stats = await fs.stat(certPath) // follows symlinks, since certs are often symlinked to, such as by certbot, which points a link at whichever cert is current
             if (stats.isFile()) return true
             else return false
           } catch {

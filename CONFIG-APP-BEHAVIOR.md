@@ -150,12 +150,12 @@ To disable multipart forms entirely, set `formidable` to `false`.
 
 - `helmet` *[Object]*: Parameters to pass to the [helmet](https://github.com/helmetjs/helmet) module. This module helps secure Express apps by setting HTTP response headers.
   - The default options are specified in the [helmet docs](https://helmetjs.github.io/), with the following exceptions that Roosevelt makes to the default `Content-Security-Policy` settings:
-    - The `upgrade-insecure-requests` directive has been removed. This change prevents [this bug](https://github.com/rooseveltframework/roosevelt/issues/964).
-    - The `script-src` directive has been set to `"unsafe-inline"`. This makes it possible to use inline scripts.
-    - The `form-action` directive has been set to `null`. This makes it possible to submit forms to other domains.
-    - You can reverse any of these changes by configuring helmet yourself.
+    - The `upgrade-insecure-requests` directive is only sent with pages requested over HTTPS. On a page requested over plain HTTP, it would have browsers load the page's CSS, JS, and images over HTTPS, which fails if your app does not serve HTTPS. This change prevents [this bug](https://github.com/rooseveltframework/roosevelt/issues/964).
+    - The `script-src` directive has `'unsafe-inline'` added to it. This makes it possible to use inline scripts. There are many reasons to have them. For example, apps generated with the app generator have one in their layouts so that [check-if-css-is-disabled](https://rooseveltframework.org/docs/check-if-css-is-disabled) can tell when a CSS file fails to load, and some apps use one to set a variable to JSON data from a model for their frontend JS to use. Adding it also means the policy will not stop a script someone manages to inject into one of your pages, so if your app has no inline scripts, it is safer to set a policy without it.
+    - The `form-action` directive has been removed. This makes it possible to submit forms to other domains, and to redirect to another domain after a form is submitted, such as to pay or to sign in.
+    - You can reverse all of these changes by setting `contentSecurityPolicy` yourself, which Roosevelt passes to helmet as it is. Set it to `true` to use helmet's own default policy.
+  - Helmet is not used in development mode.
   - To disable helmet entirely, set the param to `false`.
-
 - `logging`: Parameters to pass to [roosevelt-logger](https://rooseveltframework.org/docs/roosevelt-logger). See [roosevelt-logger parameters documentation](https://rooseveltframework.org/docs/roosevelt-logger/latest/configuration.html) for configuration options.
 
 Default: *[Object]*
@@ -207,7 +207,7 @@ Default: *[Object]*
       }
       ```
     - Keys can be patterns: `*` matches one part of a path and `**` matches any number of them, so `"/admin/**"` covers everything under `/admin`, while `"/admin/*"` would miss `/admin/users/new`.
-  - `noindexExcluded` *[Boolean]*: Tell search engines not to list the pages at routes the routes file marks `false`, such as `/account` or `/admin/**`, by sending them with an `X-Robots-Tag: noindex` header, so that a route left out of the sitemap is also kept out of search results. A route marked `false` is always one someone decided on, since a route nobody has reviewed yet is `null`, and gets no header. To leave a route out of the sitemap without keeping it out of search results, set this to `false`. A controller can also send an `X-Robots-Tag` header of its own, which replaces this one. Default: `true`.
+  - `noindexExcluded` *[Boolean]*: Tell search engines not to list the pages at routes the routes file marks `false`, such as `/account` or `/admin/**`, by sending them with an `X-Robots-Tag: noindex` header, so that a route left out of the sitemap is also kept out of search results. A route marked `false` is always one someone decided on, since a route nobody has reviewed yet is `null`, and gets no header. The header is also sent at the other addresses Express serves the same route at: with different capitalization, or with a slash on the end. To leave a route out of the sitemap without keeping it out of search results, set this to `false`. A controller can also send an `X-Robots-Tag` header of its own, which replaces this one. Default: `true`.
   - `urls` *[Function]*: A function that returns more URLs to list, for pages your app makes itself that `routesFile` cannot cover, such as the pages behind a route with parameters, built from a database. Default: `null`.
     - Example: `urls: async app => (await getArticles()).map(article => ({ loc: article.route, lastmod: article.updated }))`
     - Each URL can be a path or a full URL, or an object with a `loc` and a `lastmod`. Give a `lastmod` only when you know when the page last changed, since search engines stop trusting one that is always the time the sitemap was made. An object can also have a `changefreq` and a `priority`, but Google ignores both, so there is little point.

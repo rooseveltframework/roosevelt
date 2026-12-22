@@ -90,6 +90,7 @@ Below is the default directory structure for an app created using the Roosevelt 
 - `.build`: Folder for build artifacts.
   - `preprocessed_statics`: Static files that have been preprocessed by the [minify-html-attributes](https://rooseveltframework.org/docs/minify-html-attributes) module, if you have `minifyHtmlAttributes` enabled.
   - `preprocessed_views`: View files that have had their uses of web components progressively enhanced using the [progressively-enhance-web-components](https://rooseveltframework.org/docs/progressively-enhance-web-components) module and/or preprocessed by the [minify-html-attributes](https://rooseveltframework.org/docs/minify-html-attributes) module, if you have `minifyHtmlAttributes` enabled.
+  - `preprocessedViews.json`: A record of which views the files in `preprocessed_views` were made from, so that Roosevelt can tell if they are out of date when your app is started without building.
   - The output JS files from the `clientControllers` or `clientViews` features.
   - `buildCache.json`: A record of which source files each static file was built from, so that unchanged files can be skipped on the next start. Only appears once there is something to skip. Delete it to force everything to be rebuilt.
 - `public`: All contents within this folder will be exposed as static files. For the most part, the contents of this folder will be populated from the statics folder. This folder is added to `.gitignore` by default because it is considered a build artifact.
