@@ -1,6 +1,6 @@
 # File path options
 
-- `appDir` *[String]*: Root directory of your application. Default: The directory where your app's `package.json` is located.
+- `appDir` *[String]*: Root directory of your application. Default: The directory of the file that loads Roosevelt with `require`. If it is loaded with `import` instead, then it is the directory of the file your app was started with.
 
 - `buildFolder` *[String]*: Where build artifacts will be placed such as the output from preprocessed views, preprocessed statics, the views bundler feature, the controllers bundler feature, or the `buildCache.json` file used by the `incrementalBuilds` feature. Default: `".build"`.
   - You should `.gitignore` this folder.
@@ -25,6 +25,7 @@
 - `preprocessedStaticsPath` *[String]*: Relative path on filesystem to where your preprocessed static files will be written to. Preprocessed static files are static files that have been preprocessed by the [minify-html-attributes](https://rooseveltframework.org/docs/minify-html-attributes) module, if you have `minifyHtmlAttributes` enabled. This feature will only be active if `minifyHtmlAttributes` is enabled. Default: `".build/preprocessed_statics"`.
 
 - `preprocessedViewsPath` *[String]*: Relative path on filesystem to where your preprocessed view files will be written to. Preprocessed view files are view files that have had their uses of web components progressively enhanced using the [progressively-enhance-web-components](https://rooseveltframework.org/docs/progressively-enhance-web-components) module. To disable this feature, set the value to false. Default: `".build/preprocessed_views"`.
+  - These are the files your views are rendered from. See `makeBuildArtifacts` for what happens when your app is started without building them.
 
 - `publicFolder` *[String]*: All files and folders in this directory will be exposed as static files in development mode or when `hostPublic` is enabled. You should .gitignore this folder. Default: `"public"`.
 

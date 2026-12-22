@@ -221,6 +221,24 @@ describe('narrowing a statics rebuild to the pages that changed', () => {
     assert.ok(rebuilt, `expected both pages to be rendered again, got: ${built('a.html')} and ${built('b.html')}; ${saw()}`)
   })
 
+  // node keeps what it requires, so what a model requires has to be loaded again along with the model for an edit to it to show up
+  it('should give the pages the new data when a module their models require changes', async () => {
+    writeSite()
+    fs.outputFileSync(path.join(appDir, 'statics/pages/a.html'), '<p>{text}</p>')
+    fs.outputFileSync(path.join(appDir, 'statics/pages/a.js'), "module.exports = require('./lib/between')\n")
+    fs.outputFileSync(path.join(appDir, 'statics/pages/lib/between.js'), "module.exports = { text: require('./data').text }\n")
+    fs.outputFileSync(path.join(appDir, 'statics/pages/lib/data.js'), "module.exports = { text: 'one' }\n")
+    fs.outputFileSync(path.join(appDir, 'statics/pages/lib/connection.js'), 'global.rooseveltTestConnections = (global.rooseveltTestConnections || 0) + 1\n')
+    fs.outputFileSync(path.join(appDir, 'statics/pages/b.js'), "require('./lib/connection')\nmodule.exports = {}\n")
+    await startWithStamp('first')
+    assert.ok(built('a.html').includes('one'), `got: ${built('a.html')}`)
+
+    const rebuilt = await editUntilNoticed(path.join(appDir, 'statics/pages/lib/data.js'), "module.exports = { text: 'two' }\n", () => built('a.html').includes('two'))
+    assert.ok(rebuilt, `expected the page to be given the new data, got: ${built('a.html')}; ${saw()}`)
+    assert.strictEqual(global.rooseveltTestConnections, 1, 'a module that has nothing to do with the edit should not be loaded again')
+    delete global.rooseveltTestConnections
+  })
+
   // the decision on its own, without the watcher in the way
   //
   // these separate "roosevelt attributed the edit to the wrong page" from "the platform never reported the edit at all", which look identical from the outside: either way the page does not get rendered
@@ -258,6 +276,14 @@ describe('narrowing a statics rebuild to the pages that changed', () => {
     const app = await appForDecisions()
 
     assert.deepStrictEqual(pagesAffectedBy(app, [inStatics('pages/a.js')]), ['a.html'])
+  })
+
+  it('should attribute an edited model that another model requires to every page', async () => {
+    fs.outputFileSync(path.join(appDir, 'statics/pages/b.js'), "module.exports = require('./a')\n")
+    const app = await appForDecisions()
+
+    assert.strictEqual(pagesAffectedBy(app, [inStatics('pages/a.js')]), undefined)
+    assert.deepStrictEqual(pagesAffectedBy(app, [inStatics('pages/b.js')]), ['b.html'], 'the one that requires it still belongs to its own page only')
   })
 
   it('should attribute an edited template that is not a page to every page', async () => {

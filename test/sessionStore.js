@@ -442,7 +442,7 @@ describe('sqlite session store', () => {
 
   describe('session cookie after a session is swept', () => {
     // an app with a session a user can log into, and an inactivity window short enough to trigger by hand
-    async function startApp () {
+    async function startApp (expressSession = true) {
       fs.ensureDirSync(appDir)
       const app = roosevelt({
         appDir,
@@ -452,7 +452,7 @@ describe('sqlite session store', () => {
         http: { enable: false },
         https: { enable: false },
         logging: { methods: { http: false, info: false, warn: false, error: false, verbose: false } },
-        expressSession: true,
+        expressSession,
         expressSessionStore: { filename: path.join(appDir, 'cookies.sqlite'), maxInactivity: 1000 },
         onServerInit: expressApp => {
           const router = expressApp.get('router')
@@ -492,6 +492,25 @@ describe('sqlite session store', () => {
 
       assert.strictEqual(response.text, 'someone')
       assert.strictEqual(/connect\.sid=;/.test(String(response.headers['set-cookie'] || '')), false, 'a live session should keep its cookie')
+    })
+
+    // an app can make its own ids, such as ones that say which server a session is on, and the cookie has its signature after a dot as well
+    it('should not clear the cookie of a session whose id has a dot in it', async () => {
+      let made = 0
+      const expressApp = await startApp({ secret: 'a secret', resave: false, saveUninitialized: false, genid: () => `server.1.${++made}` })
+      const login = await request(expressApp).get('/login')
+      const cookie = login.headers['set-cookie']
+
+      const response = await request(expressApp).get('/me').set('Cookie', cookie)
+      assert.strictEqual(response.text, 'someone')
+      assert.strictEqual(response.headers['set-cookie'], undefined, 'a live session should keep its cookie')
+
+      // while one that was swept is still cleared
+      const sessionStore = expressApp.get('expressSessionStore')
+      sessionStore.client.prepare('UPDATE sessions SET lastAccessed = ?').run(Date.now() - 999999)
+      sessionStore.clearExpiredSessions()
+      const after = await request(expressApp).get('/me').set('Cookie', cookie)
+      assert.ok(/connect\.sid=;/.test(String(after.headers['set-cookie'] || '')), `expected the stale cookie to be cleared, got: ${after.headers['set-cookie']}`)
     })
 
     it('should not try to clear anything when no session cookie was presented', async () => {
@@ -549,6 +568,27 @@ describe('sqlite session store', () => {
 
       assert.ok(value.startsWith('s:'), 'the cookie should be signed')
       assert.notStrictEqual(require('cookie-signature').unsign(value.slice(2), 'the app\'s own secret'), false, 'the cookie should be signed with the app\'s own secret')
+    })
+
+    // an app can be running from somewhere it is not allowed to write to
+    it('should not generate a secret for an app that has its own, or need to be able to write one', async () => {
+      const secretFile = path.join(appDir, 'secrets/sessionSecret.json')
+      fs.removeSync(path.join(appDir, 'secrets'))
+      await startApp({ secret: 'the app\'s own secret' })
+      assert.strictEqual(fs.pathExistsSync(secretFile), false)
+
+      await startApp({})
+      assert.ok(fs.readJsonSync(secretFile).secret, 'an app whose own config has no secret should still be given one')
+
+      // a file where the folder would go is something that cannot be written into on any platform
+      fs.removeSync(path.join(appDir, 'secrets'))
+      fs.outputFileSync(path.join(appDir, 'secrets'), 'not a folder')
+      try {
+        const expressApp = await startApp({ secret: 'the app\'s own secret' })
+        assert.strictEqual((await request(expressApp).get('/login')).status, 200)
+      } finally {
+        fs.removeSync(path.join(appDir, 'secrets'))
+      }
     })
 
     it('should use a store the app put in its own expressSession config rather than make one in its place', async () => {

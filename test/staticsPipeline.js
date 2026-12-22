@@ -271,6 +271,25 @@ describe('statics pipeline', () => {
       assert.ok(second.includes('copying'), `expected the copy to run again, got: ${JSON.stringify(second.slice(0, 300))}`)
     })
 
+    it('should keep the files of every copy made to the same destination', async () => {
+      fs.outputFileSync(path.join(appDir, 'source/a/one.txt'), 'one')
+      fs.outputFileSync(path.join(appDir, 'source/a/gone.txt'), 'gone')
+      fs.outputFileSync(path.join(appDir, 'source/b/two.txt'), 'two')
+      const config = { ...appConfig, copy: [{ source: 'source/a', dest: 'public/shared' }, { source: 'source/b', dest: 'public/shared' }] }
+      const copied = () => fs.readdirSync(path.join(appDir, 'public/shared')).sort()
+
+      await roosevelt(config).initServer()
+      assert.deepStrictEqual(copied(), ['gone.txt', 'one.txt', 'two.txt'])
+
+      // a file deleted from one of the sources is still deleted from the destination, and nothing else is
+      fs.removeSync(path.join(appDir, 'source/a/gone.txt'))
+      await roosevelt(config).initServer()
+      assert.deepStrictEqual(copied(), ['one.txt', 'two.txt'])
+
+      await roosevelt(config).initServer()
+      assert.deepStrictEqual(copied(), ['one.txt', 'two.txt'], 'a start with nothing to copy should leave them alone')
+    })
+
     it('should report why a copy failed', async () => {
       // a directory where the destination file should go makes fs-extra throw with a reason worth reporting
       fs.outputFileSync(path.join(appDir, 'source/thing.txt'), 'copy me')
@@ -367,6 +386,181 @@ describe('statics pipeline', () => {
       const preprocessed = fs.readFileSync(path.join(appDir, '.build/preprocessed_views/index.html'), 'utf8')
       assert.match(preprocessed, /<time-ago[^>]*data-enhanced[^>]*>\s*<template shadowrootmode="open">\s*<time>yesterday<\/time>/, `expected the web component to be enhanced, got: ${preprocessed}`)
       assert.strictEqual(preprocessed.includes('a-very-long-class-name'), false, `expected the long class name to be minified away too, got: ${preprocessed}`)
+    })
+
+    const noSymlinks = { skip: process.platform === 'win32' && 'windows only lets some users make symlinks to files' }
+
+    // makes a symlink in the app, given what is written in it
+    const symlink = (written, file) => {
+      fs.ensureDirSync(path.dirname(path.join(appDir, file)))
+      fs.symlinkSync(written, path.join(appDir, file))
+    }
+
+    // both steps edit the copies roosevelt makes of the app's files, and a symlink in the app is a symlink to the same place in the copy, so writing through one would edit the app's own file
+    it('should never edit a view that is a symlink, or that is in a folder that is one', noSymlinks, async () => {
+      const view = name => `<html><body><${name}-label label="hi" class="a-very-long-class-name"></${name}-label><template id="${name}-label"><b>\${label}</b></template></body></html>`
+      const outside = { 'shared/linked.html': view('linked'), 'shared/folder/inside.html': view('inside'), 'shared/folder/deeper/deepest.html': view('deepest') }
+      for (const file in outside) fs.outputFileSync(path.join(appDir, file), outside[file])
+      fs.outputFileSync(path.join(appDir, 'statics/css/styles.css'), '.a-very-long-class-name { color: red; }')
+      fs.ensureDirSync(path.join(appDir, 'mvc/views'))
+      fs.symlinkSync(path.join(appDir, 'shared/linked.html'), path.join(appDir, 'mvc/views/linked.html'))
+      fs.symlinkSync(path.join(appDir, 'shared/folder'), path.join(appDir, 'mvc/views/folder'))
+
+      // once with each step on its own, and then over a copy that is already there
+      for (const enable of [false, 'development', 'development']) {
+        await roosevelt({ ...appConfig, mode: 'development', viewEngine: 'html: teddy', minifyHtmlAttributes: { enable } }).initServer()
+
+        for (const file in outside) assert.strictEqual(fs.readFileSync(path.join(appDir, file), 'utf8'), outside[file], `${file} was edited`)
+        assert.ok(fs.lstatSync(path.join(appDir, 'mvc/views/linked.html')).isSymbolicLink())
+        for (const file of ['linked.html', 'folder/inside.html', 'folder/deeper/deepest.html']) {
+          const preprocessed = fs.readFileSync(path.join(appDir, '.build/preprocessed_views', file), 'utf8')
+          assert.ok(preprocessed.includes('data-enhanced'), `expected the copy of ${file} to be enhanced, got: ${preprocessed}`)
+          assert.strictEqual(preprocessed.includes('a-very-long-class-name'), !enable, `expected the class in the copy of ${file} to be ${enable ? 'minified' : 'left alone'}, got: ${preprocessed}`)
+        }
+      }
+    })
+
+    // a relative symlink is followed from the folder it is in, and the copies are not always as deep as the folders they are copies of
+    it('should have symlinks in the copies it makes lead to the same places as the ones in the app', noSymlinks, async () => {
+      fs.outputFileSync(path.join(appDir, 'shared/linked.html'), '<p>linked</p>')
+      fs.outputFileSync(path.join(appDir, 'shared/folder/inside.html'), '<p>inside</p>')
+      fs.outputFileSync(path.join(appDir, 'views/label.html'), '<template id="my-label"><b>${label}</b></template>') // eslint-disable-line no-template-curly-in-string
+      fs.outputFileSync(path.join(appDir, 'views/sub/page.html'), '<my-label label="hi"></my-label>')
+      symlink('../shared/linked.html', 'views/linked.html')
+      symlink('../shared/folder', 'views/folder')
+      symlink('sub/page.html', 'views/alias.html')
+      symlink('..', 'views/sub/around')
+      symlink('nowhere.html', 'views/broken.html')
+      symlink('itself.html', 'views/itself.html')
+      const copied = file => fs.readFileSync(path.join(appDir, '.build/preprocessed_views', file), 'utf8')
+
+      // the second build makes the copies over the ones that are there, and the last one is of a folder that is a symlink itself
+      for (const viewsPath of ['views', 'views', 'linkedViews']) {
+        if (viewsPath === 'linkedViews') symlink('views', 'linkedViews')
+        await roosevelt({ ...appConfig, viewsPath, viewEngine: 'html: teddy' }).initServer()
+
+        assert.strictEqual(copied('linked.html'), '<p>linked</p>', viewsPath)
+        assert.strictEqual(copied('folder/inside.html'), '<p>inside</p>', viewsPath)
+        assert.ok(copied('alias.html').includes('data-enhanced'), `${viewsPath}: a symlink to another view should lead to the preprocessed copy of it`)
+        assert.ok(copied('sub/around/sub/page.html').includes('data-enhanced'), `${viewsPath}: a symlink to the views folder should lead to the copy of it`)
+      }
+    })
+
+    // which is what happens to an app that is built in one place and run in another
+    it('should make copies with symlinks that still work once the app has been moved', noSymlinks, async () => {
+      fs.outputFileSync(path.join(appDir, 'before/shared/linked.html'), '<p>linked</p>')
+      fs.outputFileSync(path.join(appDir, 'before/shared/folder/page.html'), '<my-label label="hi"></my-label><template id="my-label"><b>${label}</b></template>') // eslint-disable-line no-template-curly-in-string
+      fs.outputFileSync(path.join(appDir, 'before/shared/folder/deeper/inside.html'), '<p>inside</p>')
+      symlink('../shared/linked.html', 'before/views/linked.html')
+      symlink('../shared/folder', 'before/views/folder')
+      await roosevelt({ ...appConfig, appDir: path.join(appDir, 'before'), viewsPath: 'views', viewEngine: 'html: teddy' }).initServer()
+
+      fs.moveSync(path.join(appDir, 'before'), path.join(appDir, 'after'))
+      const copied = file => fs.readFileSync(path.join(appDir, 'after/.build/preprocessed_views', file), 'utf8')
+      assert.strictEqual(copied('linked.html'), '<p>linked</p>')
+      assert.ok(copied('folder/page.html').includes('data-enhanced'))
+      assert.strictEqual(copied('folder/deeper/inside.html'), '<p>inside</p>')
+    })
+
+    // an app that minifies html attributes in development mode, where nothing else about what it builds is minified, so that it can be read
+    const minifying = { ...appConfig, mode: 'development', viewEngine: 'html: teddy', minifyHtmlAttributes: { enable: 'development' }, css: { compiler: { enable: true, module: 'sass' } } }
+    const readBuilt = file => fs.readFileSync(path.join(appDir, file), 'utf8')
+
+    // both steps go through a folder once, however many symlinks lead to it, so what they do in one place has to be done in the others too
+    it('should preprocess a file everywhere that symlinks put it', noSymlinks, async () => {
+      const page = '<my-label label="hi"></my-label>'
+      fs.outputFileSync(path.join(appDir, 'mvc/views/label.html'), '<template id="my-label"><b class="a-long-class-name">${label}</b></template>') // eslint-disable-line no-template-curly-in-string
+      fs.outputFileSync(path.join(appDir, 'mvc/views/sub/page.html'), page)
+      fs.outputFileSync(path.join(appDir, 'shared/views/page.html'), page)
+      fs.outputFileSync(path.join(appDir, 'shared/css/styles.scss'), '.a-long-class-name { color: red; }')
+      symlink('sub', 'mvc/views/alias')
+      for (const folder of ['one', 'two']) {
+        symlink('../../shared/views', `mvc/views/${folder}`)
+        symlink('../../shared/css', `statics/css/${folder}`)
+      }
+
+      await roosevelt(minifying).initServer()
+
+      for (const folder of ['sub', 'alias', 'one', 'two']) assert.match(readBuilt(`.build/preprocessed_views/${folder}/page.html`), /data-enhanced[^]*<b class="a">hi<\/b>/, folder)
+      for (const folder of ['one', 'two']) assert.match(readBuilt(`public/css/${folder}/styles.css`), /^\.a \{/, folder)
+      assert.strictEqual(readBuilt('shared/views/page.html'), page)
+      assert.strictEqual(readBuilt('shared/css/styles.scss'), '.a-long-class-name { color: red; }')
+    })
+
+    it('should minify the html attributes of static pages the same way as those of the views, css, and js', async () => {
+      fs.outputFileSync(path.join(appDir, 'mvc/views/index.html'), '<p class="a-long-class-name">a view</p>')
+      fs.outputFileSync(path.join(appDir, 'mvc/views/layout.html'), '<main class="another-long-class-name">{contents|s}</main>')
+      fs.outputFileSync(path.join(appDir, 'statics/pages/index.html'), '<include src="layout"><arg contents><p class="a-long-class-name" id="{pageId}">a page</p></arg></include>')
+      fs.outputFileSync(path.join(appDir, 'statics/pages/index.js'), "module.exports = () => ({ pageId: 'a-long-id-from-a-model' })\n")
+      fs.outputFileSync(path.join(appDir, 'statics/css/main.scss'), '.a-long-class-name { color: red; } .another-long-class-name { color: green; } #a-long-id-from-a-model { color: blue; }')
+      fs.outputFileSync(path.join(appDir, 'statics/js/main.js'), "document.querySelector('.a-long-class-name')\n")
+
+      await roosevelt(minifying).initServer()
+
+      const page = readBuilt('public/index.html')
+      const css = readBuilt('public/css/main.css')
+      const [, layoutClass, pageClass, pageId] = page.match(/<main class="([^"]+)"><p class="([^"]+)" id="([^"]+)">a page<\/p><\/main>/) || []
+      assert.ok(pageId, `expected the page to be rendered, got: ${page}`)
+      for (const name of [layoutClass, pageClass, pageId]) assert.ok(name.length < 3, `expected a short name, got: ${page}`)
+      assert.match(css, new RegExp(`\\.${pageClass}\\s*{\\s*color:\\s*red`), `the css should style the class the page has, got: ${css}`)
+      assert.match(css, new RegExp(`\\.${layoutClass}\\s*{\\s*color:\\s*green`))
+      assert.match(css, new RegExp(`#${pageId}\\s*{\\s*color:\\s*blue`))
+      assert.ok(readBuilt('.build/preprocessed_views/index.html').includes(`class="${pageClass}"`), 'the views should use the same name')
+      assert.ok(readBuilt('.build/preprocessed_statics/js/main.js').includes(`.${pageClass}'`), 'the js should use the same name')
+      assert.deepStrictEqual(fs.readdirSync(path.join(appDir, '.build/preprocessed_views')).sort(), ['index.html', 'layout.html'], 'the pages should not be left among the views')
+
+      // the names are the same from one build to the next when nothing has changed
+      await roosevelt(minifying).initServer()
+      assert.strictEqual(readBuilt('public/index.html'), page)
+      assert.strictEqual(readBuilt('public/css/main.css'), css)
+    })
+
+    it('should name the static page when it says what in one could not be renamed', async () => {
+      fs.outputFileSync(path.join(appDir, 'mvc/views/index.html'), '<p>a view</p>')
+      fs.outputFileSync(path.join(appDir, 'statics/pages/broken.html'), '<p class="a-long-class-name">a page</p><script>const a = (((</script>')
+      const heard = []
+
+      await roosevelt({ ...minifying, minifyHtmlAttributes: { enable: 'development', minifyHtmlAttributesParams: { onWarning: message => heard.push(message) } } }).initServer()
+
+      assert.ok(heard.some(message => message.includes(path.join(appDir, 'statics/pages/broken.html'))), `expected the page to be named, got: ${JSON.stringify(heard)}`)
+      assert.strictEqual(heard.some(message => message.includes('~static-pages')), false, 'the temporary file it was read from is gone by then')
+    })
+
+    it('should minify html attributes in an app with no css or js', async () => {
+      fs.outputFileSync(path.join(appDir, 'mvc/views/index.html'), '<label for="a-long-id">a view</label><input id="a-long-id">')
+
+      await roosevelt(minifying).initServer()
+
+      assert.strictEqual(readBuilt('.build/preprocessed_views/index.html').includes('a-long-id'), false)
+    })
+
+    it('should still build the css and js of a static site that has no views while minifying html attributes', async () => {
+      fs.outputFileSync(path.join(appDir, 'statics/pages/index.html'), '<p class="a-long-class-name">a page</p>')
+      fs.outputFileSync(path.join(appDir, 'statics/css/main.scss'), '.a-long-class-name { color: red; }')
+
+      await roosevelt({ ...minifying, makeBuildArtifacts: 'staticsOnly' }).initServer()
+
+      const [, name] = readBuilt('public/index.html').match(/class="([^"]+)"/)
+      assert.match(readBuilt('public/css/main.css'), new RegExp(`\\.${name}\\s*{`), 'the css should style the class the page has')
+    })
+
+    it('should remove css and js that was deleted from the app from what it builds while minifying html attributes', async () => {
+      const config = { ...minifying, css: { ...minifying.css, versionFile: { fileName: '_version.scss', varName: 'appVersion' } } }
+      fs.outputJsonSync(path.join(appDir, 'package.json'), { version: '1.2.3', dependencies: { express: '5.0.0' } })
+      fs.outputFileSync(path.join(appDir, 'mvc/views/index.html'), '<p class="a-long-class-name">a view</p>')
+      fs.outputFileSync(path.join(appDir, 'statics/css/keep.scss'), '@use "version"; .a-long-class-name::after { content: version.$appVersion; }')
+      fs.outputFileSync(path.join(appDir, 'statics/css/old.scss'), '.old { color: red; }')
+      fs.outputFileSync(path.join(appDir, 'statics/js/old.js'), 'const a = 1\n')
+      await roosevelt(config).initServer()
+      assert.ok(fs.pathExistsSync(path.join(appDir, 'public/css/old.css')))
+
+      fs.removeSync(path.join(appDir, 'statics/css/old.scss'))
+      fs.removeSync(path.join(appDir, 'statics/js/old.js'))
+      await roosevelt(config).initServer()
+
+      assert.strictEqual(fs.pathExistsSync(path.join(appDir, 'public/css/old.css')), false, 'the css built from a deleted stylesheet should be gone')
+      assert.strictEqual(fs.pathExistsSync(path.join(appDir, '.build/preprocessed_statics/js/old.js')), false)
+      assert.ok(readBuilt('public/css/keep.css').includes('1.2.3'), 'the version file roosevelt writes should not be taken for a deleted one')
     })
 
     // minify-html-attributes reports what it could not safely rename through an onWarning callback and nowhere else, so without one those go nowhere

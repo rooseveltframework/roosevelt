@@ -14,7 +14,7 @@ These features are only available in development mode.
 
   Controllers and models are not watched. Changing those means restarting the process, which is what Node's built-in [`--watch`](https://nodejs.org/api/cli.html#--watch) mode is for, and Roosevelt cannot reload code it has already loaded. The app generator's development scripts run your app with `node --watch` for this reason. If you use a watcher that watches whole directories alongside this feature, it is worth narrowing it to your server-side files so that editing a stylesheet no longer restarts your whole app.
 
-  Only the static files whose sources actually changed are rebuilt, unless `incrementalBuilds` is disabled. When the edited file is a page, only that page is rendered again. Editing a stylesheet, script, or image renders no pages, while editing anything in your views or in `additionalPaths`, such as a layout or a content file, renders every page, since Roosevelt cannot tell which pages use it.
+  Only the static files whose sources actually changed are rebuilt, unless `incrementalBuilds` is disabled. When the edited file is a page, or the model of one, only that page is rendered again. Editing a stylesheet, script, or image renders no pages, while editing anything in your views or in `additionalPaths`, such as a layout or a content file, or a file that the models of your pages require, renders every page, since Roosevelt cannot tell which pages use it. With `minifyHtmlAttributes` enabled in development mode, every page is rendered again whatever you edit.
 
   If watching a directory fails after it has started, for instance because the directory was deleted, Roosevelt logs a warning and keeps the app running; restart the app to watch it again.
 

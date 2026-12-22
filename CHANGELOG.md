@@ -1,3 +1,29 @@
+## 0.34.10
+
+- Fixed `require('models/dataModel')` when the app is run with Bun.
+- Fixed wildcard rules, such as those in CSRF `exemptions`, matching more in Bun than they do in Node.js: a rule starting with `!` matched every other route, and wildcards matched names starting with a dot and trailing slashes.
+- Fixed views that are symlinks, or that are in a symlinked folder, being overwritten with their preprocessed versions, and not being found when the symlink is relative and `viewsPath` is not two folders deep.
+- Fixed symlinked folders in the static pages and CSS folders being reported as files that could not be parsed, and symlinks that lead back to a folder they are in stopping apps from starting in Bun.
+- Fixed `copy` entries that share a `dest` deleting each other's files.
+- Fixed building a copy of an app deleting the original app's built files, which happened when the `.build` folder was copied too, and starting an app through a symlink to its folder deleting the files it had just built.
+- Fixed the default `Content-Security-Policy` still including `upgrade-insecure-requests`, which stops pages served over plain HTTP from loading their CSS, JS, and images when the app has no HTTPS. It is now only sent with pages requested over HTTPS.
+- Fixed views failing to render when `makeBuildArtifacts` is off and the app was never built, and old versions of them being rendered when they were edited since the last build.
+- Fixed static pages not being rendered again when their data changed but none of their files did, such as when a model reads from a database, and when a file in `watchStatics.additionalPaths` or a module that a model requires was edited. Models that are functions now run on every build.
+- Fixed `minifyHtmlAttributes` not minifying the attributes in static pages, so that they no longer matched the CSS and JS.
+- Fixed `minifyHtmlAttributes` crashing apps that have no CSS or JS folder, not building the CSS and JS of apps that have no views, and still building CSS and JS files after they were deleted.
+- Fixed multipart forms failing when a file input was left blank or a file was empty. Blank file inputs are left out of `req.files`, unless the app sets `formidable.allowEmptyFiles` to `true` itself.
+- Fixed uploads that go over a formidable limit getting a 500 response instead of a 413, or in some cases no response at all.
+- Fixed routes with an array or a regular expression as their path preventing other controllers and the 404 page from loading.
+- Fixed HTTPS certs and keys that are symlinks, such as the ones certbot makes, being treated as empty.
+- Fixed `startServer` appearing to work when called again after the app failed to initialize, but serving an app with missing routes and middleware. It now fails with the original error again.
+- Fixed session cookies being cleared repeatedly when `expressSession.genid` makes IDs with a dot in them.
+- Fixed apps with their own `expressSession.secret` failing to start when `secretsPath` is not writable. Roosevelt no longer generates a secret for them.
+- Fixed a crash when Roosevelt is loaded with `import` and `appDir` is not set.
+- Fixed rollup configs with more than one `output` failing to build.
+- Fixed requests for paths starting with `//` getting a 500 response when the sitemap is enabled.
+- Fixed `sitemap.noindexExcluded` not covering the other addresses Express serves a route at, such as `/draft/` and `/Draft` for `/draft`.
+- Updated dependencies.
+
 ## 0.34.9
 
 - Fixed `sitemap.file` writing `robots.txt` into the public folder only once, so that later edits to the file `sitemap.robotsTxt` names, or a new `sitemap.baseUrl`, never reached it. Roosevelt now remembers the `robots.txt` it wrote and writes it again while it is unedited; one the app put there itself, or one edited by hand since, is still left alone. A `robots.txt` written by an earlier version has no such record, so delete it once to have it written again.

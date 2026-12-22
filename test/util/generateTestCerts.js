@@ -3,19 +3,19 @@ const fs = require('fs-extra')
 const selfsigned = require('selfsigned')
 const forge = require('node-forge')
 
-module.exports = async (appDir, secretDir) => {
-  const pem = await selfsigned.generate(null, {
+// makes a self signed certificate, which is also its own authority
+async function generateCert (commonName) {
+  const pem = await selfsigned.generate([{ name: 'commonName', value: commonName }], {
     keySize: 2048,
     days: 365000,
     algorithm: 'sha256',
-    extensions: [{ name: 'basicConstraints', cA: true }],
-    pkcs7: true,
-    clientCertificate: true,
-    clientCertificateCN: 'unknown'
+    extensions: [{ name: 'basicConstraints', cA: true }]
   })
+  return { cert: pem.cert, key: pem.private }
+}
 
-  const key = pem.private
-  const cert = pem.cert
+module.exports = async (appDir, secretDir) => {
+  const { cert, key } = await generateCert('localhost')
 
   if (!appDir) {
     let processEnv
@@ -30,7 +30,7 @@ module.exports = async (appDir, secretDir) => {
   const privateKey = forge.pki.privateKeyFromPem(key)
 
   // generate p12 and encrypt them
-  const p12Info = forge.pkcs12.toPkcs12Asn1(privateKey, certificate, '', { generateLocalKeyId: true, algorithm: '3des' })
+  const p12Info = forge.pkcs12.toPkcs12Asn1(privateKey, certificate, 'testpass', { generateLocalKeyId: true, algorithm: '3des' })
   const p12Cert = forge.asn1.toDer(p12Info).getBytes()
 
   const fullSecretDir = path.join(appDir, secretDir)
@@ -39,5 +39,7 @@ module.exports = async (appDir, secretDir) => {
   fs.emptyDirSync(fullSecretDir)
   fs.writeFileSync(path.join(fullSecretDir, 'key.pem'), key)
   fs.writeFileSync(path.join(fullSecretDir, 'cert.pem'), cert)
-  fs.writeFileSync(path.join(fullSecretDir, 'cert.p12'), p12Cert)
+  fs.writeFileSync(path.join(fullSecretDir, 'cert.p12'), p12Cert, 'binary')
 }
+
+module.exports.generateCert = generateCert

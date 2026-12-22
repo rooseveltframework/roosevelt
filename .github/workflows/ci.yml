@@ -24,6 +24,27 @@ jobs:
       - run: npm run lint
       - run: npm run coverage
 
+  bun:
+    # roosevelt has code that only runs in bun, for the places it behaves differently from node, which the jobs above never reach
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        express-version: [4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@v7 # npm installs the dependencies, so that bun is tested against the versions in package-lock.json
+        with:
+          node-version: 26.x
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.x
+      - run: npm ci
+      - name: Install Express ${{ matrix.express-version }}
+        run: npm install express@${{ matrix.express-version }} --no-save
+      - run: npm run test-bun
+
   trust-store:
     # the rest of the suite can only ever observe an untrusted certificate, which is also what a platform whose trust store roosevelt cannot read would report, so this installs a real authority and checks roosevelt sees it
     #

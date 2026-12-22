@@ -363,6 +363,41 @@ describe('sitemap', () => {
     assert.strictEqual((await get('/account')).headers['x-robots-tag'], 'noarchive')
   })
 
+  // express answers a route with any mix of capitals and with a slash on the end of it, and a search engine lists a page at whichever address it comes across
+  it('tells search engines not to list a route at the other addresses express serves it at', async () => {
+    writeRoutesFile({ '/': false, '/draft': false, '/Account/': false, '/admin/**': false, '/public': true, '/Mixed': true, '/mixed': false })
+    await start({
+      onBeforeControllers: app => {
+        for (const route of ['/', '/draft', '/Account/', '/admin/users', '/public', '/mixed']) app.get('router').route(route).get((req, res) => res.send(route))
+      }
+    })
+    const noindex = async url => {
+      const { status, headers } = await get(url)
+      assert.strictEqual(status, 200, url)
+      return headers['x-robots-tag'] === 'noindex'
+    }
+
+    for (const url of ['/', '/draft', '/draft/', '/Draft', '/DRAFT/?page=2', '/Account/', '/account', '/admin/users/', '/Admin/Users']) assert.strictEqual(await noindex(url), true, url)
+    for (const url of ['/public', '/public/', '/PUBLIC']) assert.strictEqual(await noindex(url), false, url)
+
+    // an entry for the exact address decides, and between two others, the one that leaves it out does
+    assert.strictEqual(await noindex('/Mixed'), false)
+    assert.strictEqual(await noindex('/MIXED'), true)
+  })
+
+  it('answers a request for a path that starts with more than one slash the way it would with the sitemap off', async () => {
+    writeRoutesFile({ '/draft': false })
+    await start({
+      sitemap: { baseUrl: 'https://example.com' },
+      onBeforeControllers: app => {
+        app.get('router').get(/canonical$/, (req, res) => res.send(app.get('sitemap').canonical(req)))
+      }
+    })
+
+    for (const url of ['//', '///', '//draft', '//example.org/draft', '//[']) assert.strictEqual((await get(url)).status, 404, url)
+    assert.strictEqual((await get('//a/canonical?b=c')).body, 'https://example.com//a/canonical')
+  })
+
   it('verifies that every url it lists loads and agrees it is the page to list', async () => {
     await start({
       sitemap: {

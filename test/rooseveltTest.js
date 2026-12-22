@@ -2,7 +2,12 @@ const { describe, it, beforeEach, afterEach } = require('node:test')
 const captureLogs = require('./util/captureLogs')
 const assert = require('assert')
 const fs = require('fs-extra')
+const net = require('net')
 const path = require('path')
+const { execFile } = require('child_process')
+const { once } = require('events')
+const { pathToFileURL } = require('url')
+const { promisify } = require('util')
 const axios = require('axios')
 const roosevelt = require('../roosevelt')
 
@@ -277,6 +282,70 @@ describe('roosevelt.js', () => {
         else done(new Error('Expected log not shown'))
       })
     })()
+  })
+
+  it('should be able to start after all once the port another process was using is free', async () => {
+    const blocker = net.createServer().listen(30156)
+    await once(blocker, 'listening')
+    fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
+    const rooseveltApp = roosevelt({ logging: { methods: { http: false } }, http: { port: 30156 }, https: { enable: false }, appDir, expressSession: false })
+    try {
+      await assert.rejects(rooseveltApp.startServer(), /EADDRINUSE/)
+    } finally {
+      await new Promise(resolve => blocker.close(resolve))
+    }
+
+    await rooseveltApp.startServer()
+    context.app = rooseveltApp.expressApp
+    assert.strictEqual((await axios.get('http://localhost:30156/HTMLTest')).status, 200)
+  })
+
+  // what was already added to an app that failed to initialize cannot be added again, so starting it over would leave it with things missing or there twice
+  it('should reject every later attempt to start an app that failed to initialize with the same error', async () => {
+    fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
+    let attempts = 0
+    const failure = new Error('the database is not up yet')
+    const rooseveltApp = roosevelt({
+      logging: { methods: { http: false } },
+      http: { port: 30157 },
+      https: { enable: false },
+      appDir,
+      expressSession: false,
+      onBeforeMiddleware: () => {
+        attempts++
+        throw failure
+      }
+    })
+
+    for (const method of ['startServer', 'startServer', 'initServer']) await assert.rejects(rooseveltApp[method](), err => err === failure, method)
+    assert.strictEqual(attempts, 1)
+    assert.strictEqual(rooseveltApp.expressApp.get('httpServer')?.listening || false, false, 'nothing should be listening')
+    await assert.rejects(axios.get('http://localhost:30157/HTMLTest'), { code: 'ECONNREFUSED' })
+  })
+
+  // node does not say which module loaded roosevelt when it was imported, which is where the app's folder comes from when it was required
+  describe('without appDir', () => {
+    // runs an app that prints the folder roosevelt takes to be its own
+    async function appDirOf (file, source, cwd = appDir) {
+      fs.outputFileSync(path.join(appDir, file), source)
+      const { stdout } = await promisify(execFile)(process.execPath, [path.join(appDir, file)], { cwd })
+      return stdout.trim()
+    }
+    const location = path.join(__dirname, '../roosevelt.js')
+    const run = "({ makeBuildArtifacts: false, logging: { methods: { http: false, info: false, warn: false, error: false } } })\nconsole.log(app.expressApp.get('params').appDir)\n"
+
+    it('should use the folder of the file that required roosevelt', async () => {
+      fs.outputFileSync(path.join(appDir, 'nested/loader.js'), `const app = require(${JSON.stringify(location)})${run}`)
+
+      assert.strictEqual(await appDirOf('app.js', "require('./nested/loader')\n"), path.join(fs.realpathSync(appDir), 'nested'))
+    })
+
+    it('should use the folder of the file the app was started with when roosevelt was imported', async () => {
+      const source = `import roosevelt from ${JSON.stringify(pathToFileURL(location))}\nconst app = roosevelt${run}`
+
+      assert.strictEqual(await appDirOf('app.mjs', source), fs.realpathSync(appDir))
+      assert.strictEqual(await appDirOf('app.mjs', source, __dirname), fs.realpathSync(appDir), 'where it was started from should make no difference')
+    })
   })
 
   it('should be able to close an active connection when the app is closed', async () => {

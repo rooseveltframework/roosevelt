@@ -4,6 +4,7 @@ const assert = require('assert')
 const fs = require('fs-extra')
 const path = require('path')
 const axios = require('axios')
+const expressVersion = require('../lib/tools/expressVersion')
 const roosevelt = require('../roosevelt')
 
 describe('routing', () => {
@@ -101,6 +102,36 @@ describe('routing', () => {
     const logs = captureLogs.peek()
     assert.ok(logs.includes('Roosevelt Express HTTP server listening on port 30152 (production mode)'))
     assert.ok(!logs.includes('failed to load controller file'), 'the non-controller file should be skipped rather than reported as a broken controller')
+  })
+
+  it('should load controllers with a route that has more than one path, or a regular expression for a path', async () => {
+    fs.outputFileSync(path.join(appDir, 'mvc/controllers/array.js'), "module.exports = router => { router.route(['/x', '/y']).get((req, res) => res.send('array')) }\n")
+    fs.outputFileSync(path.join(appDir, 'mvc/controllers/pattern.js'), "module.exports = router => { router.get(/^\\/post-[0-9]+$/, (req, res) => res.send('pattern')) }\n")
+    fs.outputFileSync(path.join(appDir, 'mvc/controllers/zlast.js'), "module.exports = router => { router.route('/last').get((req, res) => res.send('last')) }\n")
+    await start({ mode: 'development', frontendReload: { enable: false }, http: { port: 30154 } })
+
+    assert.strictEqual(captureLogs.peek().includes('failed to load'), false, captureLogs.peek())
+    for (const [url, expected] of [['/x', 'array'], ['/y', 'array'], ['/post-12', 'pattern'], ['/last', 'last']]) {
+      const res = await get(`http://localhost:30154${url}`)
+      assert.strictEqual(res.status, 200, url)
+      assert.strictEqual(res.data, expected, url)
+    }
+
+    // the 404 page lists the routes in development mode
+    const missing = await get('http://localhost:30154/post-none')
+    assert.strictEqual(missing.status, 404)
+    assert.ok(missing.data.includes('<title>404 Not Found</title>'))
+    assert.ok(missing.data.includes('<li>/x,/y (GET)</li>'), `expected the route with two paths to be listed, got: ${missing.data}`)
+  })
+
+  it('should use a catch-all route of the app\'s own that has more than one path instead of the default 404 page', async () => {
+    const catchAll = expressVersion(appDir) >= 5 ? '*all' : '*' // the two versions of express write a wildcard differently
+    fs.outputFileSync(path.join(appDir, 'mvc/controllers/all.js'), `module.exports = router => { router.route(['/gone', '${catchAll}']).get((req, res) => res.status(404).send('nothing here')) }\n`)
+    fs.outputFileSync(path.join(appDir, 'mvc/controllers/zlast.js'), "module.exports = router => { router.route('/last').get((req, res) => res.send('last')) }\n")
+    await start({ http: { port: 30155 } })
+
+    assert.strictEqual((await get('http://localhost:30155/last')).data, 'last', 'the catch-all route should come after the others')
+    for (const url of ['/gone', '/never-was']) assert.strictEqual((await get(`http://localhost:30155${url}`)).data, 'nothing here', url)
   })
 
   // a controller that throws while loading is a normal thing to hit while developing, and these paths are what turn that into a message worth reading rather than a bare stack trace

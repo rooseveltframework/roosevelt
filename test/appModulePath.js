@@ -48,6 +48,11 @@ describe('app module path', () => {
     }
   })
 
+  it('should still report a module that is not in any of the folders as missing, by the name it was asked for', () => {
+    fs.outputFileSync(path.join(appDir, 'missingConsumer.js'), "module.exports = require('models/noSuchModel')\n")
+    assert.throws(() => require(path.join(appDir, 'missingConsumer.js')), err => err.code === 'MODULE_NOT_FOUND' && err.message.includes("'models/noSuchModel'"))
+  })
+
   it('should ignore a path it already has', () => {
     appModulePath.addPath(path.join(appDir, 'mvc'))
 
