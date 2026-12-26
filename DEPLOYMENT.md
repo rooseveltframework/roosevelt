@@ -123,7 +123,7 @@ Do check that your proxy is actually logging before you switch Roosevelt's off, 
 
 ## Version your public folder to control caching
 
-Setting `versionedPublic` to `true` puts your app's version number from `package.json` into the path of your public folder. Because the path changes with every release, you can tell your proxy to cache those files for a long time without worrying about visitors holding on to a stale copy after you deploy.
+Setting `versionedPublic` to `true` puts your app's version number from `package.json` into the path of your public folder. Because the path changes with every release, you can tell your proxy to cache those files for a long time without worrying about visitors holding on to a stale copy after you deploy. See [`versionedPublic`](./CONFIG-STATIC-FILES.md) for how your pages and CSS refer to files in it.
 
 ## Do not ship source maps or stale build output
 

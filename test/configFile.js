@@ -176,8 +176,8 @@ describe('config file', () => {
 
       const written = fs.readFileSync(path.join(dir, 'roosevelt.config.js'), 'utf8')
 
-      assert.ok(written.includes("require('roosevelt/config')"), 'the generated file should import the config helper')
-      assert.ok(written.includes('rooseveltConfig.ref(param =>'), 'template values should become refs')
+      assert.ok(written.includes("const { ref } = require('roosevelt/config')"), 'the generated file should import the config helper')
+      assert.ok(written.includes('source: ref(params =>'), 'template values should become refs')
       assert.ok(written.includes('port: 20009'), 'plain values should carry over')
     })
 
@@ -282,6 +282,21 @@ describe('config file', () => {
       fs.outputJsonSync(path.join(dir, 'rooseveltConfig.json'), { html: { models: values } })
 
       assert.deepStrictEqual(migrateAndLoad(dir).html.models, values)
+    })
+
+    it('should keep the type of a param when a templated value is nothing but that param', () => {
+      // the old syntax turned what it produced back into a number or boolean, and the string 'false' would count as true
+      const dir = freshDir()
+      fs.outputJsonSync(path.join(dir, 'rooseveltConfig.json'), {
+        localhostOnly: '${hostPublic}', // eslint-disable-line no-template-curly-in-string
+        https: { port: '${ http.port }' } // eslint-disable-line no-template-curly-in-string
+      })
+
+      const config = migrateAndLoad(dir)
+      const params = { hostPublic: false, http: { port: 4000 } }
+
+      assert.strictEqual(rooseveltConfig.ref.resolve(config.localhostOnly, params), false)
+      assert.strictEqual(rooseveltConfig.ref.resolve(config.https.port, params), 4000)
     })
 
     it('should keep backticks, backslashes and stray dollar braces in a templated value as literal text', () => {

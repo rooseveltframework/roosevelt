@@ -76,10 +76,41 @@ describe('helmet', () => {
   })
 
   describe('a content security policy of the app\'s own', () => {
-    it('should be sent the way helmet would send it, with none of the changes roosevelt makes to the default one', async () => {
-      const headers = await headersWith({ helmet: { contentSecurityPolicy: { directives: { 'img-src': ['*'] } } } })
+    it('should be sent the way helmet would send it, without the scripts and forms roosevelt allows in the default one', async () => {
+      const headers = await headersWith({ helmet: { contentSecurityPolicy: { directives: { 'img-src': ['*'] } } } }, 'https')
 
       assert.deepStrictEqual(directivesOf(headers), { ...helmetDefaults(), 'img-src': ['*'] })
+    })
+
+    // helmet adds the directive to any policy that uses its defaults, so an app that only wanted to allow images from anywhere would lose its css, js, and images over plain http
+    it('should have browsers load everything over https only on a page that was itself requested over https', async () => {
+      for (const contentSecurityPolicy of [{ directives: { 'img-src': ['*'] } }, { directives: {} }, {}]) {
+        const withIt = directivesOf(await headersWith({ helmet: { contentSecurityPolicy } }, 'https'))
+        const withoutIt = directivesOf(await headersWith({ helmet: { contentSecurityPolicy } }, 'http'))
+
+        assert.deepStrictEqual(withIt, { ...withoutIt, 'upgrade-insecure-requests': [] }, JSON.stringify(contentSecurityPolicy))
+        assert.strictEqual('upgrade-insecure-requests' in withoutIt, false, JSON.stringify(contentSecurityPolicy))
+      }
+    })
+
+    it('should have the last word on upgrade-insecure-requests when it mentions it, by either of the names helmet takes', async () => {
+      for (const name of ['upgrade-insecure-requests', 'upgradeInsecureRequests']) {
+        for (const protocol of ['http', 'https']) {
+          const on = await headersWith({ helmet: { contentSecurityPolicy: { directives: { [name]: [] } } } }, protocol)
+          const off = await headersWith({ helmet: { contentSecurityPolicy: { directives: { [name]: null } } } }, protocol)
+
+          assert.ok('upgrade-insecure-requests' in directivesOf(on), `${name} over ${protocol}`)
+          assert.strictEqual('upgrade-insecure-requests' in directivesOf(off), false, `${name} over ${protocol}`)
+        }
+      }
+    })
+
+    it('should be sent as it is when it does without helmet\'s defaults', async () => {
+      for (const protocol of ['http', 'https']) {
+        const headers = await headersWith({ helmet: { contentSecurityPolicy: { useDefaults: false, directives: { 'default-src': ["'self'"] } } } }, protocol)
+
+        assert.deepStrictEqual(directivesOf(headers), { 'default-src': ["'self'"] }, protocol)
+      }
     })
 
     it('should be helmet\'s own default one when it is set to true', async () => {
