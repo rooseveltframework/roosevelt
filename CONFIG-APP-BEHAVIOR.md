@@ -25,25 +25,43 @@ Default: *[Object]*
       - Setting this param to `false` leaves your app protected only by whatever `requireTokens` is set to.
     - `requireTokens` *[Boolean or String]*: Whether requests that change data must carry a CSRF token. Default: `false`.
       - `false`: no token is needed, which is fine for most apps. Note that `req.csrfToken()` is not available when set to `false`, since there are no tokens to generate.
-      - `true`: always require a token. Set to `true` if anything untrusted is hosted on a subdomain you share, such as user uploaded content or a separate app someone else runs. That is the only way to stop an untrusted request coming from another subdomain of your own site, because browsers report those the same way they report your own pages. See the [coding apps](https://rooseveltframework.org/docs/latest/coding-apps/#examplepostroutewithcsrftokens) section for examples.
-      - `"whenHeaderMissing"`: require a token only from browsers too old to report where a request came from, since they are otherwise refused. This does not stop an untrusted request coming from another subdomain of your own site either, because browsers that do report where a request came from are trusted without a token. A request the browser reports as coming from another site still needs a token, so cross-site requests stay protected even if `blockCrossSiteRequests` is set to `false`. `req.csrfToken()` is available on every request in this mode, so pages can hand out tokens to every browser.
+      - `true`: always require a token. Set to `true` if anything untrusted is hosted on a subdomain you share, such as user uploaded content or a separate app someone else runs. That is the only way to stop an untrusted request coming from another subdomain of your own site, because browsers report those the same way they report your own pages. See the [coding apps](./CODING-APPS.md#example-post-route-with-csrf-tokens) section for examples.
+      - `"whenHeaderMissing"`: require a token only from browsers too old to report where a request came from, since they are otherwise refused. This does not stop an untrusted request coming from another subdomain of your own site either, because browsers that do report where a request came from are trusted without a token. A request the browser reports as coming from another site still needs a token, so cross-site requests stay protected even if `blockCrossSiteRequests` is set to `false`. `req.csrfToken()` is available on every request in this mode, so pages can hand out tokens to every browser. To let older browsers in without a token instead, add your own site to `trustedOrigins`.
     - `trustedOrigins` *[Array of Strings]*: Other sites you expect requests from, such as a payment provider posting back to your app. Default: `[]`.
       - Example: `["https://accounts.someplace.somedomain"]`. Matched against the request's `Origin` header.
       - This only helps callers that send an `Origin` header, which means browsers. Use `exemptions` for anything else.
+      - Add your own site as well to let in browsers too old to report where a request came from, such as Safari before 16.4, since they do send an `Origin` header. There is an example of this below.
     - `exemptions` *[Array of Strings]*: Routes to skip all of these checks on. Supports wildcard matching. Use this for routes called by anything that is not a browser, such as a mobile app or another server.
       - Matched against the request's path without its query string, so `'/webhook'` also exempts `/webhook?signature=abc`.
+      - Use this for a login provider as well if its pages send `null` as their `Origin`, as some do, since `trustedOrigins` cannot tell those from anyone else's.
 
 Example of exemptions list: *[Object]*
 
 ```javascript
 {
   exemptions: [
-    '/foo',
-    '/bar',
-    '/baz'
+    '/api/**', // used by the mobile app, which is not a browser
+    '/webhooks/*', // posted to by other servers, such as a payment provider's
+    '/login/callback' // posted to from the login provider's site
   ]
 }
 ```
+
+Example that lets older browsers submit forms: *[Object]*
+
+```javascript
+{
+  csrfProtection: {
+    // the site itself, for browsers that do not send Sec-Fetch-Site, such as Safari before 16.4
+    trustedOrigins: [ref(params => process.env.SITE_URL || `https://localhost:${params.https.port}`)]
+  },
+  helmet: {
+    referrerPolicy: { policy: 'same-origin' } // sends the origin with the site's forms, for trustedOrigins
+  }
+}
+```
+
+Here `SITE_URL` is an environment variable you set on the live server to your site's address, with no slash on the end, such as `https://example.com`. The `helmet` setting is needed because helmet's default has browsers send `null` in the `Origin` header when a form is submitted. [`ref`](./CONFIGURATION.md#referring-to-other-params-in-your-params) is how one param refers to another.
 
 - `expressSession` *[Boolean or Object]*: Parameters to pass to the [express-session](https://github.com/expressjs/session) module. Default: `true`.
 
@@ -71,7 +89,19 @@ It does not stop a request coming from another subdomain of your own site, becau
 
 One side effect of `"strict"` is that a user following a link to your app from somewhere else, such as an email or a chat message, arrives without their session on that first page load and appears logged out. Reloading the page or clicking any link within your app restores it, since those requests come from your own site.
 
-If that matters for your app, set `cookie.sameSite` to `"lax"` instead. The browser will then send the session cookie when a user navigates to your app from elsewhere, while still withholding it from a form or script on another site that tries to change data.
+If that matters for your app, set `cookie.sameSite` to `"lax"` instead. The browser will then send the session cookie when a user navigates to your app from elsewhere, while still withholding it from a form or script on another site that tries to change data. Roosevelt does not fill in the rest of its defaults when you supply your own config, so list them too:
+
+```javascript
+{
+  resave: false, // true would save the session to the store even when the request didn't modify it
+  saveUninitialized: false, // true would save new sessions that haven't been modified
+  cookie: {
+    secure: 'auto', // only sent over https when the site is on https
+    sameSite: 'lax', // lax so that following a link from an email, a cross-site request, sees the session
+    maxAge: 347126472000 // set very far in the future (~11 years) to basically never expire
+  }
+}
+```
 
 Whichever you choose, `csrfProtection.blockCrossSiteRequests` still refuses requests that change data unless the browser says they came from your own site, so relaxing this setting does not give up your CSRF protection.
 
@@ -116,7 +146,7 @@ req.session.regenerate(err => {
     - `client` *[Object]*: For the `postgres`, `mysql`, and `mariadb` presets, the database to keep sessions in: anything with a `query(sql, params)` method, such as a connection pool from [pg](https://node-postgres.com), [mysql2](https://sidorares.github.io/node-mysql2/), or [mariadb](https://github.com/mariadb-corporation/mariadb-connector-nodejs). Without it, the preset uses `app.get('db')`, if your app sets it in its `onBeforeMiddleware` event.
     - `table` *[String]*: For the `postgres`, `mysql`, and `mariadb` presets, the table to keep sessions in. Default: `"sessions"`.
   - Either `instance` or `preset` must be set for this param to work properly.
-  - `maxInactivity` *[Number]*: How long, in milliseconds, a session may go unused before Roosevelt deletes it from the session store. Default: `7889238000` (about 3 months). Only applies to Roosevelt's default session store.
+  - `maxInactivity` *[Number]*: How long, in milliseconds, a session may go unused before Roosevelt deletes it from the session store. Default: `7889238000` (about 3 months). Applies to every preset except `"express-session-default"`, and not to an `instance` of your own.
     - This is separate from `expressSession.cookie.maxAge`, which decides how long a user stays logged in. Roosevelt sets that very far in the future by default so that active users are never logged out, which would otherwise mean abandoned sessions sat in the session store for just as long. `maxInactivity` lets you keep long-lived logins while still clearing out sessions nobody has come back to.
     - The clock resets every time a session is used, so a session belonging to an active user is never deleted no matter how old it is.
     - Sessions are swept on the interval set by `presetOptions.checkPeriod`. When a browser turns up with a cookie for a session that has since been deleted, Roosevelt clears that cookie so it does not linger until its own far off expiry.
@@ -151,11 +181,64 @@ To disable multipart forms entirely, set `formidable` to `false`.
 - `helmet` *[Object]*: Parameters to pass to the [helmet](https://github.com/helmetjs/helmet) module. This module helps secure Express apps by setting HTTP response headers.
   - The default options are specified in the [helmet docs](https://helmetjs.github.io/), with the following exceptions that Roosevelt makes to the default `Content-Security-Policy` settings:
     - The `upgrade-insecure-requests` directive is only sent with pages requested over HTTPS. On a page requested over plain HTTP, it would have browsers load the page's CSS, JS, and images over HTTPS, which fails if your app does not serve HTTPS. This change prevents [this bug](https://github.com/rooseveltframework/roosevelt/issues/964).
-    - The `script-src` directive has `'unsafe-inline'` added to it. This makes it possible to use inline scripts. There are many reasons to have them. For example, apps generated with the app generator have one in their layouts so that [check-if-css-is-disabled](https://rooseveltframework.org/docs/check-if-css-is-disabled) can tell when a CSS file fails to load, and some apps use one to set a variable to JSON data from a model for their frontend JS to use. Adding it also means the policy will not stop a script someone manages to inject into one of your pages, so if your app has no inline scripts, it is safer to set a policy without it.
+    - The `script-src` directive has `'unsafe-inline'` added to it. This makes it possible to use inline scripts. There are many reasons to have them. For example, apps generated with the app generator have one in their layouts so that [check-if-css-is-disabled](https://rooseveltframework.org/docs/check-if-css-is-disabled) can tell when a CSS file fails to load, and some apps use one to set a variable to JSON data from a model for their frontend JS to use. Adding it also means the policy will not stop a script someone manages to inject into one of your pages, so if your app has no inline scripts, it is safer to set a policy without it. If it does have some, you can allow only those, as in the example below.
     - The `form-action` directive has been removed. This makes it possible to submit forms to other domains, and to redirect to another domain after a form is submitted, such as to pay or to sign in.
-    - You can reverse all of these changes by setting `contentSecurityPolicy` yourself, which Roosevelt passes to helmet as it is. Set it to `true` to use helmet's own default policy.
+    - Setting `contentSecurityPolicy` yourself reverses the changes to `script-src` and `form-action`. The change to `upgrade-insecure-requests` applies to your policy as well, unless you set that directive in it: `[]` sends it with every page, and `null` sends it with none.
+    - Set `contentSecurityPolicy` to `true` to use helmet's own default policy, with none of these changes.
+  - Helmet also sends a [`Strict-Transport-Security`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security) header, which tells browsers to only use HTTPS for your site and its subdomains for the next year. That is what you want on a live site, but it covers every port, so if you start your app in production mode on your own machine, browsers will also use HTTPS for everything else you run on `localhost`. The example below only sends it from the live site.
+    - If one of your subdomains does not have HTTPS, leave them out: `strictTransportSecurity: process.env.SITE_URL ? { includeSubDomains: false } : false`
   - Helmet is not used in development mode.
   - To disable helmet entirely, set the param to `false`.
+
+Will be set to the following in apps generated with the app generator, other than static sites:
+
+```javascript
+{
+  contentSecurityPolicy: {
+    directives: {
+      'script-src': ["'self'", "'unsafe-inline'"], // which scripts can run: the app's own files and inline ones
+      'form-action': null // where forms can lead: anywhere, such as another site to pay or sign in
+    }
+  }
+}
+```
+
+This is the policy Roosevelt uses by default, written out so that you can see and edit it.
+
+Example for a live site that only runs the inline scripts in its own layout: *[Object]*
+
+```javascript
+const crypto = require('crypto')
+const fs = require('fs')
+const path = require('path')
+
+// the hash of each inline script in the layout
+const layout = fs.readFileSync(path.join(__dirname, 'mvc/views/layouts/main.html'), 'utf8')
+const inlineScripts = [...layout.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(([, script]) => {
+  const hash = crypto.createHash('sha256').update(script.trim()) // trimmed, as the html minifier does
+  return `'sha256-${hash.digest('base64')}'`
+})
+
+module.exports = {
+  helmet: {
+    contentSecurityPolicy: {
+      directives: {
+        'script-src': ["'self'", ...inlineScripts], // which scripts can run: only the site's own
+        'form-action': null // where forms can lead: anywhere, such as another site to pay or sign in
+      }
+    },
+    // tells browsers to only use https. left out on localhost, where it would cover every other port too
+    strictTransportSecurity: Boolean(process.env.SITE_URL)
+  }
+}
+```
+
+Here `SITE_URL` is an environment variable you only set on the live server. The hashes are worked out each time the app starts, so you can edit the scripts freely. If another template has an inline script, read that template too. If you set `minify` to `false`, leave out `.trim()`.
+
+Since helmet is not used in development mode, start your app in production mode to try your policy out. The browser's console lists any script it refuses to run.
+
+A script with a template variable in it is different from page to page, so a hash cannot allow it. Put the value in an attribute instead, such as `<body data-username="{username}">`, and have your frontend JS read it from there. A script that does not exist until the app has been built, such as a bundle you write into the page yourself, can be allowed with a function that returns its hash, which is called for each response: `'script-src': ["'self'", () => hashOfMyBundle()]`.
+
 - `logging`: Parameters to pass to [roosevelt-logger](https://rooseveltframework.org/docs/roosevelt-logger). See [roosevelt-logger parameters documentation](https://rooseveltframework.org/docs/roosevelt-logger/latest/configuration.html) for configuration options.
 
 Default: *[Object]*
@@ -214,13 +297,59 @@ Default: *[Object]*
     - Code that is not in your config file, such as a controller, can add URLs the same way with the `sitemap` Express variable.
   - `exclude` *[Array of Strings]*: Paths to leave out of the sitemap wherever they come from, which may use wildcards, such as `["/drafts/*"]`. The routes file already decides for your routes, so this is for static pages and for URLs from `urls` and `add()`. Default: `[]`.
   - `cacheSeconds` *[Number]*: How long to keep the sitemap before making it again. Call `app.get('sitemap').refresh()` to make it again sooner, such as after adding a page. Default: `null`, which is an hour in production mode and every request in development mode.
-  - `robotsTxt` *[Boolean or String]*: Serve a `robots.txt` that points to the sitemap. When `true`, it allows everything. When a path to a file, relative to your app's folder, such as `"mvc/views/robots.txt"`, it is that file, with the line pointing to the sitemap added unless the file has it already. It is read on every request, so edits to it show up straight away. An app with a `robots.txt` route or public file of its own keeps it, and can add the line pointing to the sitemap with `app.get('sitemap').robotsLine()`. Default: `true`.
+  - `robotsTxt` *[Boolean or String]*: Serve a `robots.txt` that points to the sitemap. When `true`, it allows everything. When a path to a file, relative to your app's folder, such as `"mvc/views/robots.txt"`, it is that file, with the line pointing to the sitemap added unless the file has it already. It is read on every request, so edits to it show up straight away. An app with a `robots.txt` route or public file of its own keeps it, and can add the line pointing to the sitemap with `app.get('sitemap').robotsLine()`. Apps made with the app generator have such a route in `mvc/controllers/robots.txt.js`, so delete that file to have Roosevelt serve your `robots.txt` instead. Default: `true`.
   - `file` *[Boolean]*: Also write the sitemap, and the `robots.txt` above, into the public folder when the app builds, for a static site whose web server serves its files without Roosevelt. The `robots.txt` is written again on later builds, so edits to the file `robotsTxt` names reach it, unless it has been edited in the public folder since, or the app put one of its own there, which is left as it is. Default: `false`.
   - A sitemap only helps when the pages it lists agree with it: each should load without a redirect, not ask to be kept out of search results, and not name another page as its canonical URL.
     - A page's canonical URL is the one address search engines should list it at. The same page can often be reached at more than one address, such as with a query string or without one, over `http` or `https`, or with a trailing slash or without one, and search engines treat each address as a page of its own unless the page says which one it is. It says so with a `<link rel="canonical" href="https://example.com/page">` tag in its `<head>`, and search engines then list that address, and count links to the others as links to it. A sitemap that lists a different address than the one a page names as canonical is contradicting it, and search engines may ignore the sitemap's URL.
   - The `sitemap` Express variable has two methods to keep the pages and the sitemap agreeing:
     - `app.get('sitemap').canonical(req, loc)` makes a page's canonical URL for the `<link rel="canonical">` tag. 
     - `app.get('sitemap').verify(options)` can be used to verify the sitemap is well-formed in automated tests. It requests every URL the sitemap lists and resolves to `{ checked, problems }`, where each problem is a `{ loc, problem }` for a URL that does not load, redirects, says not to list it, or names another page as canonical. `options.origin` is where to request them from instead of the address they are listed at, such as `"http://localhost:8080"`. `options.request` is a function of your own for making each request, which is given the URL and returns `{ status, headers, body }`. `options.rejectUnauthorized` can be set to `false` to accept a certificate made for testing. `options.concurrency` is how many requests to make at once, which is 10 by default.
+
+Example for a site with articles in a database: *[Object]*
+
+```javascript
+{
+  sitemap: {
+    enable: true, // served at /sitemap.xml. sitemap-routes.json says which of the app's routes it lists
+    // the live site's address. anywhere else, the sitemap uses the address it was requested at
+    baseUrl: process.env.SITE_URL || null,
+    robotsTxt: 'mvc/views/robots.txt' // served at /robots.txt with the line pointing to the sitemap added
+  }
+}
+```
+
+Here `SITE_URL` is an environment variable you set on the live server, such as to `https://example.com`. Other params can use the address too, such as helmet's `strictTransportSecurity: ref(params => Boolean(params.sitemap.baseUrl))`. [`ref`](./CONFIGURATION.md#referring-to-other-params-in-your-params) is how one param refers to another.
+
+The controller for the articles can then add them to the sitemap, and give each one its canonical URL:
+
+```javascript
+// articles.js
+const getArticles = require('models/getArticles')
+
+module.exports = (router, app) => {
+  router.route('/articles/:slug').get(async (req, res, next) => {
+    const article = (await getArticles()).find(article => article.slug === req.params.slug)
+    if (!article) return next() // shows the 404 page
+    res.render('article', {
+      article,
+      canonical: app.get('sitemap').canonical(req) // the address the sitemap lists this page at
+    })
+  })
+
+  // list every article in the sitemap
+  app.get('sitemap').add(async () => {
+    const articles = await getArticles()
+    return articles.map(article => ({ loc: `/articles/${article.slug}`, lastmod: article.updated }))
+  })
+}
+```
+
+The article's template puts that in its `<head>`:
+
+```html
+<link rel="canonical" href="{canonical}">
+```
+
 - `viewEngine` *[String]*: What templating engine to use, formatted as `"fileExtension: nodeModule"`.
   
   - Defaults to `"none"` for apps created manually.

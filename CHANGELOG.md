@@ -1,3 +1,11 @@
+## 0.34.11
+
+- Fixed apps that set their own `helmet.contentSecurityPolicy` still sending `upgrade-insecure-requests` with pages requested over plain HTTP, even though their policy does not mention it, which stops those pages from loading their CSS, JS, and images when the app has no HTTPS. As with the default policy, it is now only sent with pages requested over HTTPS. To decide it yourself, set the directive in your policy: `[]` sends it with every page, and `null` sends it with none.
+- Fixed `roosevelt-migrate-config` turning a value that was only a template variable, such as `"${https.enable}"`, into a string, so that `false` became `'false'`, which counts as true. It now keeps the param's own type, as the old syntax did.
+- Fixed CSS and JS that refer to `data-enhanced`, the attribute that marks a web component as progressively enhanced, not matching anything when `minifyHtmlAttributes` is on, because the attribute was renamed in them but not in the HTML. Its name is now kept everywhere.
+- Updated the docs, `roosevelt-migrate-config`, and the deprecation checker to import `ref` on its own and write refs as `ref(params => ...)`. Apps that use `rooseveltConfig.ref` work as they are.
+- Updated dependencies.
+
 ## 0.34.10
 
 - Fixed `require('models/dataModel')` when the app is run with Bun.

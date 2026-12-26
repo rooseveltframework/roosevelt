@@ -45,14 +45,14 @@ Params that pass their options along to another module, such as `helmet` and `fo
 Use `ref` when you need to reference the value of another param. It takes a function that receives the finished params:
 
 ```javascript
-const rooseveltConfig = require('roosevelt/config')
+const { ref } = require('roosevelt/config')
 const path = require('path')
 
 module.exports = {
   symlinks: [
     {
-      source: rooseveltConfig.ref(param => param.js.sourcePath),
-      dest: rooseveltConfig.ref(param => path.join(param.publicFolder, 'js'))
+      source: ref(params => params.js.sourcePath),
+      dest: ref(params => path.join(params.publicFolder, 'js'))
     }
   ]
 }

@@ -92,12 +92,32 @@ Will be set to the following in apps generated with the app generator:
 ```javascript
 [
   {
-    source: rooseveltConfig.ref(param => path.join(param.staticsRoot, 'images')),
-    dest: rooseveltConfig.ref(param => path.join(param.publicFolder, 'images'))
+    source: ref(params => path.join(params.staticsRoot, 'images')),
+    dest: ref(params => path.join(params.publicFolder, 'images'))
   }
 ]
 ```
 
+[`ref`](./CONFIGURATION.md#referring-to-other-params-in-your-params) is how one param refers to another.
+
 - `versionedPublic` *[Boolean]*: If set to true, Roosevelt will prepend your app's version number from `package.json` to your public folder. Versioning your public folder is useful for resetting your users' browser cache when you release a new version. Default: `false`.
   - Since every file in it changes address with each new version, Roosevelt tells browsers they can keep them for as long as they like, with a `Cache-Control: public, max-age=31536000, immutable` header, when it serves the public folder itself, outside development mode. A browser then never has to ask whether a file has changed. When a web server serves the public folder in Roosevelt's place, as in `production-proxy` mode, have it send the same header for the files under the version folder.
 
+Example that also makes the number a variable your templates can use: *[Object]*
+
+```javascript
+{
+  versionedPublic: true,
+  onBeforeControllers: app => {
+    app.locals.version = app.get('appVersion') // lets every template use {version}
+  }
+}
+```
+
+Each template can then use it in the address of a file:
+
+```html
+<link rel="stylesheet" href="/{version}/css/main.css">
+<script src="/{version}/js/main.js" defer></script>
+<img src="/{version}/images/logo.png" alt="Logo">
+```
