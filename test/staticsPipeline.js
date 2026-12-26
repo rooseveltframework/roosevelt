@@ -388,6 +388,25 @@ describe('statics pipeline', () => {
       assert.strictEqual(preprocessed.includes('a-very-long-class-name'), false, `expected the long class name to be minified away too, got: ${preprocessed}`)
     })
 
+    it('should keep the names an app exempts from being minified, whether it gives one or a list of them', async () => {
+      fs.outputFileSync(path.join(appDir, 'mvc/views/index.html'), '<html><body><p class="a-very-long-class-name">hi</p><p class="the-class-to-keep">hi</p></body></html>')
+      fs.outputFileSync(path.join(appDir, 'statics/css/styles.css'), '.a-very-long-class-name { color: red; } .the-class-to-keep { color: blue; }')
+      fs.outputFileSync(path.join(appDir, 'statics/js/main.js'), 'const a = 1')
+
+      for (const exemptNames of ['the-class-to-keep', ['the-class-to-keep']]) {
+        await roosevelt({
+          ...appConfig,
+          mode: 'development',
+          viewEngine: 'html: teddy',
+          minifyHtmlAttributes: { enable: 'development', minifyHtmlAttributesParams: { exemptNames } }
+        }).initServer()
+
+        const preprocessed = fs.readFileSync(path.join(appDir, '.build/preprocessed_views/index.html'), 'utf8')
+        assert.ok(preprocessed.includes('class="the-class-to-keep"'), `expected the exempt class name to be kept, got: ${preprocessed}`)
+        assert.strictEqual(preprocessed.includes('a-very-long-class-name'), false, `expected the other class name to be minified away, got: ${preprocessed}`)
+      }
+    })
+
     const noSymlinks = { skip: process.platform === 'win32' && 'windows only lets some users make symlinks to files' }
 
     // makes a symlink in the app, given what is written in it

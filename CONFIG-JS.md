@@ -47,20 +47,76 @@ Default when an app is created with the app generator: *[Object]*
   sourcePath: 'js',
   bundler: {
     enable: true,
-    module: 'webpack'
+    module: 'esbuild'
   },
   bundles: [
     {
       config: {
-        entry: rooseveltConfig.ref(param => path.join(param.js.sourcePath, 'main.js')),
-        output: {
-          path: rooseveltConfig.ref(param => path.join(param.publicFolder, 'js'))
-        }
+        entryPoints: [
+          ref(params => `${params.js.sourcePath}/main.js`)
+        ],
+        bundle: true,
+        outfile: ref(params => `${params.publicFolder}/js/main.js`),
+        nodePaths: [ // folders besides node_modules to look for modules in
+          ref(params => params.js.sourcePath),
+          ref(params => `${params.buildFolder}/js`),
+          ref(params => params.appDir)
+        ]
       }
     }
   ],
   customBundlerFunction: null,
   verbose: false
+}
+```
+
+[`ref`](./CONFIGURATION.md#referring-to-other-params-in-your-params) is how one param refers to another.
+
+Example with more than one bundle: *[Object]*
+
+```javascript
+{
+  bundler: {
+    enable: true,
+    module: 'esbuild'
+  },
+  bundles: [
+    {
+      config: {
+        entryPoints: [
+          { in: ref(params => `${params.js.sourcePath}/main.js`), out: 'main.min' }, // for every page
+          { in: ref(params => `${params.js.sourcePath}/admin.js`), out: 'admin.min' }, // for admin pages
+          { in: require.resolve('prismjs'), out: 'prism.min' } // for pages with code on them
+        ],
+        outdir: ref(params => `${params.publicFolder}/js`),
+        bundle: true,
+        target: ['chrome99', 'firefox97', 'safari15.4'] // the oldest browsers the js has to work in
+      }
+    }
+  ]
+}
+```
+
+That makes `main.min.js`, `admin.min.js`, and `prism.min.js`. Giving part of your site a bundle of its own, such as its admin pages, means the rest of the site does not have to load it. The last one is a script that is ready to use as it comes from its package, so nothing has to be copied out of `node_modules`.
+
+The app generator can set up any of the other bundlers instead. A simple config for webpack or rspack looks like this:
+
+```javascript
+{
+  bundler: {
+    enable: true,
+    module: 'webpack'
+  },
+  bundles: [
+    {
+      config: {
+        entry: ref(params => `${params.js.sourcePath}/main.js`),
+        output: {
+          path: ref(params => `${params.publicFolder}/js`)
+        }
+      }
+    }
+  ]
 }
 ```
 
@@ -90,14 +146,14 @@ Bundling is off by default, so an app that writes plain JS and loads it with `<s
 {
   symlinks: [
     {
-      source: rooseveltConfig.ref(param => param.js.sourcePath),
-      dest: rooseveltConfig.ref(param => path.join(param.publicFolder, 'js'))
+      source: ref(params => params.js.sourcePath),
+      dest: ref(params => path.join(params.publicFolder, 'js'))
     }
   ]
 }
 ```
 
-A file at `statics/js/main.js` is then served at `/js/main.js`. Use `copy` instead of `symlinks` if you would rather have real files, which also avoids needing permission to create symlinks on Windows:
+A file at `statics/js/main.js` is then served at `/js/main.js`. [`ref`](./CONFIGURATION.md#referring-to-other-params-in-your-params) is how one param refers to another. Use `copy` instead of `symlinks` if you would rather have real files, which also avoids needing permission to create symlinks on Windows:
 
 ```javascript
 {

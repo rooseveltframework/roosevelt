@@ -83,14 +83,14 @@ Preprocessing is off by default, so an app that writes plain CSS and loads it wi
 {
   symlinks: [
     {
-      source: rooseveltConfig.ref(param => param.css.sourcePath),
-      dest: rooseveltConfig.ref(param => path.join(param.publicFolder, 'css'))
+      source: ref(params => params.css.sourcePath),
+      dest: ref(params => path.join(params.publicFolder, 'css'))
     }
   ]
 }
 ```
 
-A file at `statics/css/main.css` is then served at `/css/main.css`. Use `copy` instead of `symlinks` if you would rather have real files, which also avoids needing permission to create symlinks on Windows:
+A file at `statics/css/main.css` is then served at `/css/main.css`. [`ref`](./CONFIGURATION.md#referring-to-other-params-in-your-params) is how one param refers to another. Use `copy` instead of `symlinks` if you would rather have real files, which also avoids needing permission to create symlinks on Windows:
 
 ```javascript
 {
