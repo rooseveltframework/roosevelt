@@ -2,7 +2,7 @@ const { describe, it, after, beforeEach } = require('node:test')
 const captureLogs = require('./util/captureLogs')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const roosevelt = require('../roosevelt')
 const selfsigned = require('selfsigned')
@@ -10,8 +10,7 @@ const tls = require('tls')
 const { isTrustedByOS, mkcertInstallCommand } = require('../lib/tools/certTrust')
 
 describe('mkcert startup notice', () => {
-  // windows resolves a command through PATHEXT, so the shebang script standing in for mkcert is not executable there
-  const noMkcertStub = process.platform === 'win32' ? 'the mkcert stand-in cannot be made executable on windows' : false
+  const noMkcertStub = process.platform === 'win32' && 'windows cannot run the script that stands in for mkcert'
 
   const appDir = path.join(__dirname, 'app/mkcertNotice')
   const secretsPath = path.join(appDir, 'secrets')
@@ -19,46 +18,32 @@ describe('mkcert startup notice', () => {
   const caRoot = path.join(appDir, 'mkcertCA')
   const realPath = process.env.PATH
 
-  // the same shadowing the certs generator tests use, so what these describe does not depend on whether the machine running them has mkcert
-  function mkcertIsAbsent () {
-    fs.outputFileSync(path.join(binDir, 'mkcert'), '#!/bin/sh\nexit 1\n')
-    fs.chmodSync(path.join(binDir, 'mkcert'), 0o755)
-    process.env.PATH = `${binDir}${path.delimiter}${realPath}`
-  }
-
-  function mkcertIsPresent () {
-    fs.copySync(path.join(__dirname, 'util/mkcertStub.js'), path.join(binDir, 'mkcert'), { overwrite: true })
-    fs.chmodSync(path.join(binDir, 'mkcert'), 0o755)
-    process.env.MKCERT_STUB_CAROOT = caRoot
-    process.env.PATH = `${binDir}${path.delimiter}${realPath}`
-  }
-
+  // makes an app and returns what it logged
   async function startAndCapture (https = {}) {
-    let captured = ''
     captureLogs.start()
-    try {
-      await roosevelt({
-        appDir,
-        mode: 'development',
-        makeBuildArtifacts: false,
-        csrfProtection: false,
-        expressSession: false,
-        htmlValidator: { enable: false },
-        http: { enable: false },
-        https: { enable: true, autoCert: true, options: { cert: 'cert.pem', key: 'key.pem' }, ...https },
-        logging: { methods: { http: false, info: false, warn: true, error: false, verbose: false } }
-      }).initServer()
-    } finally {
-      captured = captureLogs.stop()
-    }
-    return captured
+    await roosevelt({
+      appDir,
+      mode: 'development',
+      makeBuildArtifacts: false,
+      csrfProtection: false,
+      expressSession: false,
+      htmlValidator: { enable: false },
+      http: { enable: false },
+      https: { enable: true, autoCert: true, options: { cert: 'cert.pem', key: 'key.pem' }, ...https },
+      logging: { methods: { http: false, info: false, warn: true, error: false, verbose: false } }
+    }).initServer()
+    return captureLogs.stop()
   }
 
   beforeEach(() => {
     fs.rmSync(appDir, { recursive: true, force: true })
     fs.ensureDirSync(appDir)
     delete process.env.MKCERT_STUB_CAROOT
-    mkcertIsAbsent()
+
+    // hide mkcert if this machine has it
+    fs.outputFileSync(path.join(binDir, 'mkcert'), '#!/bin/sh\nexit 1\n')
+    fs.chmodSync(path.join(binDir, 'mkcert'), 0o755)
+    process.env.PATH = `${binDir}${path.delimiter}${realPath}`
   })
 
   after(() => {
@@ -76,7 +61,9 @@ describe('mkcert startup notice', () => {
   })
 
   it('should only say to trust it when mkcert is already installed', { skip: noMkcertStub }, async () => {
-    mkcertIsPresent()
+    fs.copySync(path.join(__dirname, 'util/mkcertStub.js'), path.join(binDir, 'mkcert'))
+    fs.chmodSync(path.join(binDir, 'mkcert'), 0o755)
+    process.env.MKCERT_STUB_CAROOT = caRoot
 
     const logs = await startAndCapture()
 
@@ -86,9 +73,8 @@ describe('mkcert startup notice', () => {
 
   it('should say it on every start, not just the one that wrote the certificate', async () => {
     const first = await startAndCapture()
-    assert.ok(fs.pathExistsSync(path.join(secretsPath, 'cert.pem')), 'the first start should have written a certificate')
+    assert.ok(fs.existsSync(path.join(secretsPath, 'cert.pem')), 'the first start should have written a certificate')
 
-    // the second start writes nothing, since the certificate is still current, and that is exactly the start this used to go silent on
     const second = await startAndCapture()
 
     assert.ok(first.includes('mkcert'), 'expected the first start to mention mkcert')
@@ -96,9 +82,6 @@ describe('mkcert startup notice', () => {
   })
 
   it('should stay quiet when autoCertWarning is off, without quieterStartup being set', async () => {
-    // the two suppressions are independent: this one silences the notice outright, rather than holding it back to once a day
-    //
-    // quieterStartup is left off on purpose, since turning it on would have hidden the notice anyway on any start after the first and so proved nothing about this param
     const logs = await startAndCapture({ autoCertWarning: false })
 
     assert.ok(!logs.includes('mkcert'), `expected nothing about mkcert, got: ${logs}`)
@@ -106,7 +89,6 @@ describe('mkcert startup notice', () => {
   })
 
   it('should say nothing about a certificate the app brought itself', async () => {
-    // an app pointed at a certificate of its own has its own authority behind it, which roosevelt cannot see and has no business judging
     const own = await selfsigned.generate([{ name: 'commonName', value: 'localhost' }], { keySize: 2048, algorithm: 'sha256' })
     fs.outputFileSync(path.join(secretsPath, 'cert.pem'), own.cert)
     fs.outputFileSync(path.join(secretsPath, 'key.pem'), own.private)
@@ -114,14 +96,11 @@ describe('mkcert startup notice', () => {
     const logs = await startAndCapture()
 
     assert.ok(!logs.includes('mkcert'), `expected nothing about mkcert for an app supplied certificate, got: ${logs}`)
-    assert.ok(!fs.pathExistsSync(path.join(secretsPath, 'rooseveltDevCA.pem')), 'and no authority should be made for a certificate roosevelt is never going to sign')
+    assert.ok(!fs.existsSync(path.join(secretsPath, 'rooseveltDevCA.pem')), 'and no authority should be made for a certificate roosevelt is never going to sign')
     assert.strictEqual(fs.readFileSync(path.join(secretsPath, 'cert.pem'), 'utf8'), own.cert, 'the app\'s own certificate should be left exactly as it was')
   })
 
   describe('reading this platform\'s trust store', () => {
-    // every other test here expects an untrusted answer, which is also what a platform whose store roosevelt cannot read would produce
-    //
-    // so without this, the suite would pass on an operating system where the check never works and simply warns everybody forever
     it('should recognize a certificate that is already in the system trust store', () => {
       const system = tls.getCACertificates('system')
       assert.ok(system.length > 0, 'node reported no system trust store at all on this platform, so the check can only ever answer "untrusted"')

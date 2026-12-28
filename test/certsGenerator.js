@@ -1,41 +1,38 @@
 const { describe, it, after, beforeEach } = require('node:test')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const https = require('https')
 const path = require('path')
+const { execFileSync } = require('child_process')
+const { X509Certificate } = require('crypto')
+const { once } = require('events')
+const selfsigned = require('selfsigned')
 const certsGenerator = require('../lib/scripts/certsGenerator')
+const fs = require('./util/fs')
+const roosevelt = require('../roosevelt')
 const secretsGenerator = require('../lib/scripts/secretsGenerator')
 const sessionSecretGenerator = require('../lib/scripts/sessionSecretGenerator')
-const roosevelt = require('../roosevelt')
 
 describe('certs generator', () => {
-  // windows resolves a command through PATHEXT, so a shebang script named `mkcert` with no extension is not executable there, and node refuses to spawn a .cmd without a shell
-  //
-  // these skip rather than run against an mkcert that is never found, which is worse than not running at all: two of them passed that way on windows, because a certificate roosevelt signs also covers localhost
-  const noMkcertStub = process.platform === 'win32' ? 'the mkcert stand-in cannot be made executable on windows' : false
-
-  // windows has no posix permission bits; fs.chmod can only toggle the read only flag there, so the mode roosevelt asks for is never what comes back
-  const noFileModes = process.platform === 'win32' ? 'windows does not implement posix file modes' : false
+  const noMkcertStub = process.platform === 'win32' && 'windows cannot run the script that stands in for mkcert'
+  const noFileModes = process.platform === 'win32' && 'windows has no file modes'
 
   const appDir = path.join(__dirname, 'app/certsGenerator')
   const secretsPath = path.join(appDir, 'secrets')
-
-  // roosevelt hands the job to mkcert when it finds it, so whether these tests are describing roosevelt's own certificates or mkcert's would otherwise depend on whether the machine running them happens to have mkcert installed
-  //
-  // so every test starts from a path where mkcert is not found, and the ones that are about mkcert put a stand-in there themselves. only the name is shadowed, so anything else the tests run still resolves normally
-  const binDir = path.join(appDir, 'bin')
+  const caPath = path.join(appDir, 'ca')
+  const binDir = path.join(appDir, 'bin') // comes first in the PATH
   const realPath = process.env.PATH
 
-  function mkcertIsAbsent () {
-    fs.outputFileSync(path.join(binDir, 'mkcert'), '#!/bin/sh\nexit 1\n')
-    fs.chmodSync(path.join(binDir, 'mkcert'), 0o755)
-    process.env.PATH = `${binDir}${path.delimiter}${realPath}`
-  }
+  // the last three digits of a file's mode, such as 600
+  const modeOf = file => (fs.statSync(file).mode & 0o777).toString(8)
 
   beforeEach(() => {
     fs.rmSync(appDir, { recursive: true, force: true })
-    fs.ensureDirSync(appDir)
-    mkcertIsAbsent()
+
+    // hide mkcert if this machine has it
+    fs.outputFileSync(path.join(binDir, 'mkcert'), '#!/bin/sh\nexit 1\n')
+    fs.chmodSync(path.join(binDir, 'mkcert'), 0o755)
+    process.env.PATH = `${binDir}${path.delimiter}${realPath}`
   })
 
   after(() => {
@@ -46,26 +43,19 @@ describe('certs generator', () => {
   it('should write a key and a cert to the secrets path', async () => {
     await certsGenerator(secretsPath, { key: 'key.pem', cert: 'cert.pem' })
 
-    assert.ok(fs.pathExistsSync(path.join(secretsPath, 'key.pem')))
-    assert.ok(fs.pathExistsSync(path.join(secretsPath, 'cert.pem')))
+    assert.ok(fs.existsSync(path.join(secretsPath, 'key.pem')))
+    assert.ok(fs.existsSync(path.join(secretsPath, 'cert.pem')))
   })
 
   it('should keep the development authority inside the app', async () => {
     const result = await certsGenerator(secretsPath, { key: 'key.pem', cert: 'cert.pem' })
 
-    assert.ok(fs.pathExistsSync(path.join(secretsPath, 'rooseveltDevCA.pem')), 'the authority should sit beside the certificate it signed')
-    assert.ok(fs.pathExistsSync(path.join(secretsPath, 'rooseveltDevCA-key.pem')))
-
-    // what this is really about is where the authority is not: one written outside the app outlives the app, is missed by deleting it, and leaves a key that can sign for any host somewhere nobody thought to look
-    //
-    // every other test here passes a path of its own, so nothing exercised the default until this one
-    //
-    // the exact path is asserted, because the generator used to remember the paths an earlier call was given, so an authority landing wherever a previous test had put one would still have been inside the app
+    assert.ok(fs.existsSync(path.join(secretsPath, 'rooseveltDevCA.pem')), 'the authority should sit beside the certificate it signed')
+    assert.ok(fs.existsSync(path.join(secretsPath, 'rooseveltDevCA-key.pem')))
     assert.strictEqual(result.caCertPath, path.join(secretsPath, 'rooseveltDevCA.pem'))
   })
 
   it('should not carry the paths one call was given over to the next', async () => {
-    // roosevelt and the commands both call this, and an authority path left behind by one app must not decide where the next app's authority goes
     await certsGenerator(path.join(appDir, 'first'), { key: 'key.pem', cert: 'cert.pem' }, path.join(appDir, 'sharedCA'))
     const second = await certsGenerator(path.join(appDir, 'second'), { key: 'key.pem', cert: 'cert.pem' })
 
@@ -73,38 +63,27 @@ describe('certs generator', () => {
   })
 
   it('should keep the certificate\'s key readable only by the developer it belongs to', { skip: noFileModes }, async () => {
-    // whoever can read this key can impersonate the app to anyone who trusts its certificate
     await certsGenerator(secretsPath, { key: 'key.pem', cert: 'cert.pem' })
-
-    const mode = fs.statSync(path.join(secretsPath, 'key.pem')).mode & 0o777
-    assert.strictEqual(mode, 0o600, `expected 600, got ${mode.toString(8)}`)
+    assert.strictEqual(modeOf(path.join(secretsPath, 'key.pem')), '600')
   })
 
   it('should narrow the key\'s permissions when it replaces one that was readable by everyone', { skip: noFileModes }, async () => {
-    // the mode a file is written with only applies when it is created, and replacing a key roosevelt made is the usual case rather than the exception
     await certsGenerator(secretsPath, { key: 'key.pem', cert: 'cert.pem' })
-    fs.rmSync(path.join(secretsPath, 'cert.pem')) // so it is replaced
-    fs.chmodSync(path.join(secretsPath, 'key.pem'), 0o644)
-    fs.chmodSync(path.join(secretsPath, 'rooseveltDevCA-key.pem'), 0o644)
-    fs.rmSync(path.join(secretsPath, 'rooseveltDevCA.pem')) // so the authority is made again over the old key
+    for (const cert of ['cert.pem', 'rooseveltDevCA.pem']) fs.rmSync(path.join(secretsPath, cert))
+    for (const key of ['key.pem', 'rooseveltDevCA-key.pem']) fs.chmodSync(path.join(secretsPath, key), 0o644)
 
     await certsGenerator(secretsPath, { key: 'key.pem', cert: 'cert.pem' })
 
-    for (const key of ['key.pem', 'rooseveltDevCA-key.pem']) {
-      const mode = fs.statSync(path.join(secretsPath, key)).mode & 0o777
-      assert.strictEqual(mode, 0o600, `expected ${key} to be 600, got ${mode.toString(8)}`)
-    }
+    for (const key of ['key.pem', 'rooseveltDevCA-key.pem']) assert.strictEqual(modeOf(path.join(secretsPath, key)), '600', key)
   })
 
   it('should keep the session secret readable only by the developer it belongs to', { skip: noFileModes }, async () => {
-    // anyone who can read it can forge a session cookie, and one being replaced has to be narrowed too, since the mode only applies when a file is created
     fs.outputFileSync(path.join(secretsPath, 'sessionSecret.json'), '{}')
     fs.chmodSync(path.join(secretsPath, 'sessionSecret.json'), 0o644)
 
     sessionSecretGenerator(secretsPath)
 
-    const mode = fs.statSync(path.join(secretsPath, 'sessionSecret.json')).mode & 0o777
-    assert.strictEqual(mode, 0o600, `expected 600, got ${mode.toString(8)}`)
+    assert.strictEqual(modeOf(path.join(secretsPath, 'sessionSecret.json')), '600')
     assert.ok(fs.readJsonSync(path.join(secretsPath, 'sessionSecret.json')).secret, 'and it should hold a new secret')
   })
 
@@ -130,15 +109,15 @@ describe('certs generator', () => {
   it('should write nothing when the https options name no key and cert', async () => {
     await certsGenerator(secretsPath, {})
 
-    assert.strictEqual(fs.pathExistsSync(path.join(secretsPath, 'key.pem')), false)
+    assert.strictEqual(fs.existsSync(path.join(secretsPath, 'key.pem')), false)
   })
 
   it('should generate certs and a session secret together', async () => {
     await secretsGenerator(secretsPath, { key: 'key.pem', cert: 'cert.pem' })
 
-    assert.ok(fs.pathExistsSync(path.join(secretsPath, 'key.pem')))
-    assert.ok(fs.pathExistsSync(path.join(secretsPath, 'cert.pem')))
-    assert.ok(fs.pathExistsSync(path.join(secretsPath, 'sessionSecret.json')))
+    assert.ok(fs.existsSync(path.join(secretsPath, 'key.pem')))
+    assert.ok(fs.existsSync(path.join(secretsPath, 'cert.pem')))
+    assert.ok(fs.existsSync(path.join(secretsPath, 'sessionSecret.json')))
   })
 
   it('should be triggered by an app running in development mode with autoCert enabled', async () => {
@@ -163,16 +142,14 @@ describe('certs generator', () => {
 
     await app.initServer()
 
-    assert.ok(fs.pathExistsSync(path.join(secretsPath, 'key.pem')), 'autoCert should have generated a key')
-    assert.ok(fs.pathExistsSync(path.join(secretsPath, 'cert.pem')), 'autoCert should have generated a cert')
+    assert.ok(fs.existsSync(path.join(secretsPath, 'key.pem')), 'autoCert should have generated a key')
+    assert.ok(fs.existsSync(path.join(secretsPath, 'cert.pem')), 'autoCert should have generated a cert')
   })
 
-  // the commands an app runs with npx, which work out the app and its params for themselves
   describe('from the command line', () => {
-    const { execFileSync } = require('child_process')
     const bin = name => path.join(__dirname, '../lib/scripts', name)
 
-    // the commands are run as their own processes, the way npx runs them, from the directory given
+    // runs one of the commands from a folder, and returns what it printed
     function run (script, args, cwd = appDir) {
       return execFileSync(process.execPath, [bin(script), ...args], { cwd, encoding: 'utf8', stdio: 'pipe', env: { ...process.env, NODE_ENV: '' } })
     }
@@ -182,13 +159,12 @@ describe('certs generator', () => {
     }
 
     it('should write the certificate https.options names when --secretsPath is given', () => {
-      // a flag that moved the secrets used to stop the command reading the app's params, so it never learned which files to write and made only an authority
       writeConfig(appDir, { https: { options: { cert: 'cert.pem', key: 'key.pem' } } })
 
       const output = run('certsGenerator.js', ['--secretsPath', 'elsewhere'])
 
-      assert.ok(fs.pathExistsSync(path.join(appDir, 'elsewhere/cert.pem')), 'the cert should have been written where the flag said')
-      assert.ok(fs.pathExistsSync(path.join(appDir, 'elsewhere/key.pem')), 'and the key beside it')
+      assert.ok(fs.existsSync(path.join(appDir, 'elsewhere/cert.pem')), 'the cert should have been written where the flag said')
+      assert.ok(fs.existsSync(path.join(appDir, 'elsewhere/key.pem')), 'and the key beside it')
       assert.match(output, /Wrote an HTTPS certificate to .*elsewhere/, `it should say what it did, got: ${output}`)
     })
 
@@ -199,15 +175,26 @@ describe('certs generator', () => {
 
       run('certsGenerator.js', ['--appDir', '..', '--secretsPath', 'relativeSecrets'], elsewhere)
 
-      assert.ok(fs.pathExistsSync(path.join(appDir, 'relativeSecrets/cert.pem')))
-      assert.strictEqual(fs.pathExistsSync(path.join(elsewhere, 'relativeSecrets')), false, 'nothing should have been written where the command happened to be run')
+      assert.ok(fs.existsSync(path.join(appDir, 'relativeSecrets/cert.pem')))
+      assert.strictEqual(fs.existsSync(path.join(elsewhere, 'relativeSecrets')), false, 'nothing should have been written where the command happened to be run')
     })
 
     it('should say so when https.options names no certificate to write', () => {
       const output = run('certsGenerator.js', [])
 
       assert.match(output, /No certificate was written/)
-      assert.strictEqual(fs.pathExistsSync(path.join(secretsPath, 'cert.pem')), false)
+      assert.strictEqual(fs.existsSync(path.join(secretsPath, 'cert.pem')), false)
+    })
+
+    it('should refuse a flag that does not exist, and suggest one that does', () => {
+      run('sessionSecretGenerator.js', [])
+      const secret = fs.readFileSync(path.join(secretsPath, 'sessionSecret.json'), 'utf8')
+
+      for (const script of ['certsGenerator.js', 'sessionSecretGenerator.js', 'secretsGenerator.js']) {
+        assert.throws(() => run(script, ['--secretPath', 'elsewhere']), /There is no --secretPath flag\. The flags are: --appDir, --secretsPath, --caPath\. Did you mean: secretsPath\?/, script)
+      }
+
+      assert.strictEqual(fs.readFileSync(path.join(secretsPath, 'sessionSecret.json'), 'utf8'), secret, 'the secret in the default folder should not have been replaced')
     })
 
     it('should write the session secret where --secretsPath says', () => {
@@ -222,11 +209,10 @@ describe('certs generator', () => {
 
       run('secretsGenerator.js', ['--secretsPath', 'both'])
 
-      for (const file of ['cert.pem', 'key.pem', 'sessionSecret.json']) assert.ok(fs.pathExistsSync(path.join(appDir, 'both', file)), `expected ${file}`)
+      for (const file of ['cert.pem', 'key.pem', 'sessionSecret.json']) assert.ok(fs.existsSync(path.join(appDir, 'both', file)), `expected ${file}`)
     })
 
     it('should not run the config of the directory roosevelt is loaded from when it is only being required', () => {
-      // roosevelt requires these scripts as it loads, and they used to read the config in the current directory as they were required, so starting an app from inside another project ran that project's config
       const otherProject = path.join(appDir, 'otherProject')
       writeConfig(otherProject, {})
       fs.appendFileSync(path.join(otherProject, 'roosevelt.config.js'), `require('fs').writeFileSync(${JSON.stringify(path.join(otherProject, 'ran'))}, '')\n`)
@@ -235,7 +221,7 @@ describe('certs generator', () => {
         execFileSync(process.execPath, ['-e', `require(${JSON.stringify(bin(script))})`], { cwd: otherProject, stdio: 'pipe' })
       }
 
-      assert.strictEqual(fs.pathExistsSync(path.join(otherProject, 'ran')), false, 'requiring the scripts should not have run that config')
+      assert.strictEqual(fs.existsSync(path.join(otherProject, 'ran')), false, 'requiring the scripts should not have run that config')
     })
 
     describe('with a shared authority', () => {
@@ -254,13 +240,12 @@ describe('certs generator', () => {
       const certOnDisk = () => fs.readFileSync(path.join(secretsPath, 'cert.pem'), 'utf8')
 
       it('should keep a certificate signed with https.caPath when the app next starts', async () => {
-        // the app has to look for the authority in the same place the command put it, or it decides the certificate cannot be verified and replaces it
         const https = { enable: true, port: 30020, caPath: 'sharedCA', options: { cert: 'cert.pem', key: 'key.pem' } }
         writeConfig(appDir, { https })
 
         run('certsGenerator.js', [])
         const written = certOnDisk()
-        assert.ok(fs.pathExistsSync(path.join(appDir, 'sharedCA/rooseveltDevCA.pem')), 'the command should have used https.caPath')
+        assert.ok(fs.existsSync(path.join(appDir, 'sharedCA/rooseveltDevCA.pem')), 'the command should have used https.caPath')
 
         await roosevelt({ ...appParams, https }).initServer()
 
@@ -273,7 +258,7 @@ describe('certs generator', () => {
 
         run('certsGenerator.js', ['--caPath', 'flagCA'])
         const written = certOnDisk()
-        assert.ok(fs.pathExistsSync(path.join(appDir, 'flagCA/rooseveltDevCA.pem')), 'the command should have used --caPath')
+        assert.ok(fs.existsSync(path.join(appDir, 'flagCA/rooseveltDevCA.pem')), 'the command should have used --caPath')
 
         await roosevelt({ ...appParams, https }).initServer()
 
@@ -282,13 +267,7 @@ describe('certs generator', () => {
     })
   })
 
-  // what the certificate has to say to be usable, as opposed to merely existing
   describe('what the certificate says', () => {
-    const { X509Certificate } = require('crypto')
-    const https = require('https')
-    const { execFileSync } = require('child_process')
-    const caPath = path.join(appDir, 'ca')
-
     async function generate (into = secretsPath) {
       await certsGenerator(into, { cert: 'cert.pem', key: 'key.pem' }, caPath)
       return {
@@ -297,21 +276,17 @@ describe('certs generator', () => {
       }
     }
 
-    function serve (key, cert, port, ca) {
-      return (async () => {
-        const server = https.createServer({ key, cert }, (req, res) => res.end('ok'))
-        await new Promise(resolve => server.listen(port, resolve))
-        try {
-          return await new Promise((resolve, reject) => {
-            https.get({ host: 'localhost', port, path: '/', ca }, res => {
-              res.resume()
-              resolve(res.statusCode)
-            }).on('error', reject)
-          })
-        } finally {
-          await new Promise(resolve => server.close(resolve))
-        }
-      })()
+    // makes a request to a server that uses the certificate from a client that trusts the authority, and returns the status
+    async function serve (key, cert, ca) {
+      const server = https.createServer({ key, cert }, (req, res) => res.end('ok'))
+      await new Promise(resolve => server.listen(21445, resolve))
+      try {
+        const [response] = await once(https.get({ host: 'localhost', port: 21445, ca, agent: false }), 'response')
+        response.resume()
+        return response.statusCode
+      } finally {
+        await new Promise(resolve => server.close(resolve))
+      }
     }
 
     it('should issue it for localhost rather than for the library\'s placeholder', async () => {
@@ -321,7 +296,6 @@ describe('certs generator', () => {
     })
 
     it('should give it the subject alternative names browsers match hosts against', async () => {
-      // a certificate without these is refused for the wrong host no matter whose trust store it has been added to, which is what made the ones roosevelt used to generate impossible to trust rather than merely untrusted
       const { cert } = await generate()
       const { subjectAltName } = new X509Certificate(cert)
 
@@ -332,7 +306,6 @@ describe('certs generator', () => {
     })
 
     it('should keep the extensions that naming any of them would otherwise replace', async () => {
-      // naming an extension swaps out the library's defaults rather than adding to them, so the key usages have to be listed alongside everything else or they go missing
       const { cert } = await generate()
       const text = execFileSync('openssl', ['x509', '-noout', '-text'], { input: cert, encoding: 'utf8' })
 
@@ -345,12 +318,11 @@ describe('certs generator', () => {
       const parsed = new X509Certificate(cert)
 
       assert.match(parsed.issuer, /CN=Roosevelt Development CA/, `expected the authority to have signed it, got: ${parsed.issuer}`)
-      assert.notStrictEqual(parsed.subject, parsed.issuer, 'signing itself is what this replaced')
+      assert.notStrictEqual(parsed.subject, parsed.issuer)
       assert.strictEqual(parsed.ca, false, 'the certificate an app serves should not itself be an authority')
     })
 
     it('should reuse one authority across apps, which is the point of having one', async () => {
-      // trusting it is something a developer does once, so a second app has to be signed by the same one, or they would be trusting a new authority per app, which is what a self signed certificate already amounted to
       const first = await generate()
       const second = await generate(path.join(appDir, 'anotherApp'))
 
@@ -359,51 +331,38 @@ describe('certs generator', () => {
     })
 
     it('should let a client that trusts only the authority accept an app\'s certificate', async () => {
-      // this is the whole point: the authority is installed once and everything it signs is accepted afterwards
       const { cert, key } = await generate()
       const ca = [fs.readFileSync(path.join(caPath, 'rooseveltDevCA.pem'))]
 
-      assert.strictEqual(await serve(key, cert, 21445, ca), 200)
+      assert.strictEqual(await serve(key, cert, ca), 200)
     })
 
     it('should still refuse a certificate signed by some other authority', async () => {
-      // trusting the authority has to mean something, so anything it did not sign stays refused
       const { cert, key } = await generate(path.join(appDir, 'elsewhere'))
       const otherCa = [fs.readFileSync(path.join(caPath, 'rooseveltDevCA.pem'))]
       await certsGenerator(path.join(appDir, 'rogue'), { cert: 'cert.pem', key: 'key.pem' }, path.join(appDir, 'otherCa'))
       const rogueCert = fs.readFileSync(path.join(appDir, 'rogue/cert.pem'))
       const rogueKey = fs.readFileSync(path.join(appDir, 'rogue/key.pem'))
 
-      assert.strictEqual(await serve(key, cert, 21446, otherCa), 200, 'the real one should still work')
+      assert.strictEqual(await serve(key, cert, otherCa), 200, 'the real one should still work')
 
-      // the refusal has to be one that says the signature does not check out, since any failure at all, such as the port being taken, would otherwise pass for it
-      //
-      // both authorities carry the same name, so openssl finds the trusted one as the issuer and rejects the signature; the other two codes are what it reports should it not match them up by name
-      await assert.rejects(serve(rogueKey, rogueCert, 21447, otherCa), err => {
+      await assert.rejects(serve(rogueKey, rogueCert, otherCa), err => {
         assert.ok(['CERT_SIGNATURE_FAILURE', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'].includes(err.code), `expected the certificate to be refused for who signed it, got: ${err.code} ${err.message}`)
         return true
       }, 'one from another authority should not')
     })
 
     it('should keep the authority\'s key readable only by the developer it belongs to', { skip: noFileModes }, async () => {
-      // this key can sign a certificate for any host, so it is not something to leave world readable
       await generate()
-
-      const mode = fs.statSync(path.join(caPath, 'rooseveltDevCA-key.pem')).mode & 0o777
-      assert.strictEqual(mode, 0o600, `expected 600, got ${mode.toString(8)}`)
+      assert.strictEqual(modeOf(path.join(caPath, 'rooseveltDevCA-key.pem')), '600')
     })
   })
 
-  // roosevelt replaces the certificates it signed once they are near expiring, and nothing else
   describe('renewing what it signed', () => {
-    const { X509Certificate } = require('crypto')
-    const selfsigned = require('selfsigned')
-    const caPath = path.join(appDir, 'ca')
-
     const generate = async () => certsGenerator(secretsPath, { cert: 'cert.pem', key: 'key.pem' }, caPath)
     const certOnDisk = () => fs.readFileSync(path.join(secretsPath, 'cert.pem'), 'utf8')
 
-    // writes a certificate signed by the real authority but dated so that it is nearly out of time
+    // writes a certificate signed by the authority that expires in a number of days
     async function writeExpiringCert (daysLeft) {
       const ca = {
         cert: fs.readFileSync(path.join(caPath, 'rooseveltDevCA.pem'), 'utf8'),
@@ -429,7 +388,7 @@ describe('certs generator', () => {
     })
 
     it('should replace one of its own that is nearly out of time', async () => {
-      await generate() // so the authority exists
+      await generate()
       const nearlyExpired = await writeExpiringCert(5)
 
       await generate()
@@ -451,7 +410,7 @@ describe('certs generator', () => {
     it('should replace one of its own whose authority is gone, since nothing would trust it any more', async () => {
       await generate()
       const orphaned = certOnDisk()
-      fs.rmSync(caPath, { recursive: true, force: true }) // as if the developer cleared their authority
+      fs.rmSync(caPath, { recursive: true, force: true })
 
       await generate()
 
@@ -459,9 +418,18 @@ describe('certs generator', () => {
       assert.ok(new X509Certificate(certOnDisk()).checkIssued(new X509Certificate(fs.readFileSync(path.join(caPath, 'rooseveltDevCA.pem')))), 'and the replacement should be signed by the new one')
     })
 
+    it('should leave one of its own alone when the authority cannot be read', async () => {
+      await generate()
+      const first = certOnDisk()
+      fs.writeFileSync(path.join(caPath, 'rooseveltDevCA.pem'), 'not a certificate')
+
+      await generate()
+
+      assert.strictEqual(certOnDisk(), first)
+    })
+
     it('should never replace a certificate it did not sign, however old it is', async () => {
-      // an app pointed at its own certificate, from mkcert or anywhere else, is not roosevelt's to overwrite
-      await generate() // so the authority exists
+      await generate()
       const notOurs = await selfsigned.generate([{ name: 'commonName', value: 'localhost' }], {
         keySize: 2048, algorithm: 'sha256', notAfterDate: new Date(Date.now() - 86400000)
       })
@@ -474,17 +442,12 @@ describe('certs generator', () => {
     })
   })
 
-  // roosevelt hands the job to mkcert when the developer has it, because a certificate the machine actually trusts is the one thing roosevelt cannot produce on its own
-  //
-  // these run against a stand-in rather than the real binary, so they cover roosevelt's side of the arrangement: that it finds it, prefers it, and moves an app onto it. whether mkcert's authority is genuinely trusted by chrome and firefox is mkcert's business and cannot be asserted from here
   describe('handing off to mkcert when it is installed', { skip: noMkcertStub }, () => {
-    const { X509Certificate } = require('crypto')
     const caRoot = path.join(appDir, 'mkcertCA')
-    const rooseveltCaPath = path.join(appDir, 'ca')
 
-    // replaces the "not found" shim the outer fixture puts down with one that behaves like mkcert
+    // adds a script that stands in for mkcert
     function installStub () {
-      fs.copySync(path.join(__dirname, 'util/mkcertStub.js'), path.join(binDir, 'mkcert'), { overwrite: true })
+      fs.copySync(path.join(__dirname, 'util/mkcertStub.js'), path.join(binDir, 'mkcert'))
       fs.chmodSync(path.join(binDir, 'mkcert'), 0o755)
       process.env.MKCERT_STUB_CAROOT = caRoot
     }
@@ -497,7 +460,7 @@ describe('certs generator', () => {
       delete process.env.MKCERT_STUB_CAROOT
     })
 
-    const generate = async () => certsGenerator(secretsPath, { cert: 'cert.pem', key: 'key.pem' }, rooseveltCaPath)
+    const generate = async () => certsGenerator(secretsPath, { cert: 'cert.pem', key: 'key.pem' }, caPath)
     const certOnDisk = () => fs.readFileSync(path.join(secretsPath, 'cert.pem'))
 
     it('should sign with its own authority when mkcert is not on the path', async () => {
@@ -528,7 +491,6 @@ describe('certs generator', () => {
     })
 
     it('should move an app onto mkcert once it is installed', async () => {
-      // the certificate roosevelt signed cannot be verified against mkcert's authority, which is the same reasoning that replaces one whose authority has gone: it is no longer something that can be relied on
       await generate()
       const beforeMkcert = certOnDisk().toString()
       assert.match(new X509Certificate(beforeMkcert).issuer, /Roosevelt Development CA/)

@@ -2,7 +2,7 @@ const { describe, it, beforeEach, after } = require('node:test')
 const rooseveltConfig = require('../config')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const { execFileSync } = require('child_process')
 const roosevelt = require('../roosevelt')
@@ -11,7 +11,7 @@ describe('config file', () => {
   const appDir = path.join(__dirname, 'app/configFile')
   const quiet = { logging: { methods: { http: false, info: false, warn: false, error: false } }, csrfProtection: false, expressSession: false }
 
-  // each test gets its own folder, because a config file is loaded with require and would otherwise be served from the module cache
+  // makes a folder that is only used once, since config files are kept in the module cache
   let run = 0
   function freshDir () {
     run++
@@ -48,7 +48,6 @@ describe('config file', () => {
     })
 
     it('should prefer roosevelt.config.js when both are present', () => {
-      // roosevelt.config.js is the name roosevelt writes and documents; rooseveltConfig.js is still read so that apps predating the rename keep working
       const dir = freshDir()
       fs.outputFileSync(path.join(dir, 'rooseveltConfig.js'), 'module.exports = { http: { port: 20003 } }')
       fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), 'module.exports = { http: { port: 20004 } }')
@@ -96,6 +95,25 @@ describe('config file', () => {
       assert.ok(p.symlinks[0].dest.includes('2.3.4'), 'the ref should see the public folder after versioning was applied')
     })
 
+    it('should resolve against params as they are once the mode and environment variables are applied', () => {
+      const read = (options, ...names) => {
+        const values = params(freshDir(), { ...options, html: { models: { read: rooseveltConfig.ref(params => names.map(name => name.split('.').reduce((value, key) => value[key], params))) } } })
+        return values.html.models.read
+      }
+
+      assert.deepStrictEqual(read({ mode: 'development' }, 'minify', 'hostPublic', 'trustProxy'), [false, true, false])
+      assert.deepStrictEqual(read({ mode: 'production-proxy' }, 'localhostOnly', 'hostPublic', 'trustProxy', 'htmlValidator.enable'), [true, false, 1, false])
+      assert.deepStrictEqual(read({ routePrefix: 'foo/' }, 'routePrefix'), ['/foo'])
+
+      Object.assign(process.env, { SWAP_HTTPS_TO_HTTP: 'true', PORT: '5555' })
+      try {
+        assert.deepStrictEqual(read({ http: { enable: false }, https: { enable: true } }, 'http.enable', 'http.port', 'https.enable'), [true, 5555, false])
+      } finally {
+        delete process.env.SWAP_HTTPS_TO_HTTP
+        delete process.env.PORT
+      }
+    })
+
     it('should keep the type the ref returns', () => {
       const p = params(freshDir(), {
         https: { port: rooseveltConfig.ref(param => param.http.port + 1) },
@@ -109,7 +127,7 @@ describe('config file', () => {
     it('should resolve a ref that reads a value another ref produced', () => {
       const p = params(freshDir(), {
         css: { allowlist: [rooseveltConfig.ref(param => path.join(param.staticsRoot, 'a.css'))] },
-        // copy is read before css, so this only works because refs are resolved until none are left rather than once in key order
+        // copy is resolved before css
         copy: [{ source: rooseveltConfig.ref(param => param.css.allowlist[0]), dest: 'public/a.css' }]
       })
 
@@ -122,7 +140,6 @@ describe('config file', () => {
         localhostOnly: rooseveltConfig.ref(param => param.hostPublic),
         hostPublic: rooseveltConfig.ref(param => param.localhostOnly)
       }), err => {
-        // leaving these in place would hand the app an empty object where it asked for a value, so it has to stop and say so
         assert.ok(err.message.includes('localhostOnly'), 'the message should name the params involved')
         assert.ok(err.message.includes('hostPublic'), 'the message should name both of them')
         return true
@@ -139,7 +156,6 @@ describe('config file', () => {
       const loop = { name: 'loop' }
       loop.self = loop
 
-      // walking this without keeping track of where it had been would follow it round until the stack ran out
       assert.strictEqual(params(freshDir(), { helmet: loop }).helmet.name, 'loop')
     })
 
@@ -165,6 +181,9 @@ describe('config file', () => {
   })
 
   describe('migration script', () => {
+    // runs the script and returns what it printed
+    const migrate = dir => execFileSync(process.execPath, [path.join(__dirname, '../lib/scripts/migrateConfig.js'), dir], { stdio: 'pipe', encoding: 'utf8' })
+
     it('should convert a JSON config into a js config, turning template values into refs', () => {
       const dir = freshDir()
       fs.outputJsonSync(path.join(dir, 'rooseveltConfig.json'), {
@@ -172,7 +191,7 @@ describe('config file', () => {
         symlinks: [{ source: '${staticsRoot}/js', dest: '${publicFolder}/js' }] // eslint-disable-line no-template-curly-in-string
       })
 
-      execFileSync(process.execPath, [path.join(__dirname, '../lib/scripts/migrateConfig.js'), dir], { encoding: 'utf8' })
+      migrate(dir)
 
       const written = fs.readFileSync(path.join(dir, 'roosevelt.config.js'), 'utf8')
 
@@ -185,18 +204,17 @@ describe('config file', () => {
       const dir = freshDir()
       fs.outputJsonSync(path.join(dir, 'roosevelt.config.json'), { http: { port: 20011 } })
 
-      execFileSync(process.execPath, [path.join(__dirname, '../lib/scripts/migrateConfig.js'), dir], { encoding: 'utf8' })
+      migrate(dir)
 
       assert.ok(fs.readFileSync(path.join(dir, 'roosevelt.config.js'), 'utf8').includes('port: 20011'))
     })
 
     it('should merge both json config names when an app somehow has both', () => {
-      // roosevelt only ever read one of them, with rooseveltConfig.json winning, so that is the precedence the migration keeps
       const dir = freshDir()
       fs.outputJsonSync(path.join(dir, 'roosevelt.config.json'), { versionedPublic: true, http: { port: 333 } })
       fs.outputJsonSync(path.join(dir, 'rooseveltConfig.json'), { http: { port: 444 } })
 
-      const output = execFileSync(process.execPath, [path.join(__dirname, '../lib/scripts/migrateConfig.js'), dir], { encoding: 'utf8' })
+      const output = migrate(dir)
       const written = fs.readFileSync(path.join(dir, 'roosevelt.config.js'), 'utf8')
 
       assert.ok(written.includes('versionedPublic: true'), 'a param set in only one of them should survive')
@@ -209,18 +227,17 @@ describe('config file', () => {
       const dir = freshDir()
       fs.outputJsonSync(path.join(dir, 'package.json'), { name: 'x', rooseveltConfig: { http: { port: 20010 } } })
 
-      execFileSync(process.execPath, [path.join(__dirname, '../lib/scripts/migrateConfig.js'), dir], { encoding: 'utf8' })
+      migrate(dir)
 
       assert.ok(fs.readFileSync(path.join(dir, 'roosevelt.config.js'), 'utf8').includes('port: 20010'))
     })
 
     it('should merge every place a config lived rather than picking one', () => {
-      // roosevelt used to read a package.json key as well as a config file, so params could be spread across both
       const dir = freshDir()
       fs.outputJsonSync(path.join(dir, 'package.json'), { name: 'x', rooseveltConfig: { versionedPublic: true, http: { port: 111 } } })
       fs.outputJsonSync(path.join(dir, 'rooseveltConfig.json'), { http: { port: 222 } })
 
-      execFileSync(process.execPath, [path.join(__dirname, '../lib/scripts/migrateConfig.js'), dir], { encoding: 'utf8' })
+      migrate(dir)
       const written = fs.readFileSync(path.join(dir, 'roosevelt.config.js'), 'utf8')
 
       assert.ok(written.includes('versionedPublic: true'), 'a param set only in package.json should survive')
@@ -233,10 +250,23 @@ describe('config file', () => {
       fs.outputJsonSync(path.join(dir, 'package.json'), { name: 'x', rooseveltConfig: { versionedPublic: true } })
       fs.outputJsonSync(path.join(dir, 'rooseveltConfig.json'), { http: { port: 222 } })
 
-      const output = execFileSync(process.execPath, [path.join(__dirname, '../lib/scripts/migrateConfig.js'), dir], { encoding: 'utf8' })
+      const output = migrate(dir)
 
       assert.ok(output.includes('package.json'), 'the package.json key should be mentioned')
       assert.ok(output.includes('rooseveltConfig.json'), 'the config file should be mentioned')
+    })
+
+    it('should say what is wrong with a JSON config that has a syntax error', () => {
+      const dir = freshDir()
+      fs.outputFileSync(path.join(dir, 'rooseveltConfig.json'), '{ "http": { "port": 1 }')
+
+      assert.throws(() => migrate(dir), err => {
+        assert.strictEqual(err.status, 1)
+        assert.match(err.stderr, /rooseveltConfig\.json/, `stderr should name the file, got: ${err.stderr}`)
+        assert.match(err.stderr, /JSON/, `stderr should give the reason, got: ${err.stderr}`)
+        return true
+      })
+      assert.strictEqual(fs.existsSync(path.join(dir, 'roosevelt.config.js')), false)
     })
 
     it('should refuse to overwrite a js config that already exists', () => {
@@ -244,8 +274,7 @@ describe('config file', () => {
       fs.outputJsonSync(path.join(dir, 'rooseveltConfig.json'), { http: { port: 1 } })
       fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), 'module.exports = {}')
 
-      // any non-zero exit would satisfy a bare throws, including a crash that wrote nothing, so the refusal is pinned down by its reason and by the file it was protecting
-      assert.throws(() => execFileSync(process.execPath, [path.join(__dirname, '../lib/scripts/migrateConfig.js'), dir], { stdio: 'pipe', encoding: 'utf8' }), err => {
+      assert.throws(() => migrate(dir), err => {
         assert.strictEqual(err.status, 1)
         assert.match(err.stderr, /roosevelt\.config\.js already exists/, `stderr should say why it refused, got: ${err.stderr}`)
         return true
@@ -258,7 +287,7 @@ describe('config file', () => {
       fs.outputJsonSync(path.join(dir, 'rooseveltConfig.json'), { http: { port: 1 } })
       fs.outputFileSync(path.join(dir, 'rooseveltConfig.js'), 'module.exports = {}')
 
-      assert.throws(() => execFileSync(process.execPath, [path.join(__dirname, '../lib/scripts/migrateConfig.js'), dir], { stdio: 'pipe', encoding: 'utf8' }), err => {
+      assert.throws(() => migrate(dir), err => {
         assert.strictEqual(err.status, 1)
         assert.match(err.stderr, /rooseveltConfig\.js already exists/, `stderr should say why it refused, got: ${err.stderr}`)
         return true
@@ -266,9 +295,9 @@ describe('config file', () => {
       assert.strictEqual(fs.existsSync(path.join(dir, 'roosevelt.config.js')), false, 'nothing should have been written to shadow the existing config')
     })
 
-    // runs the migration and loads what it wrote, pointing its require of roosevelt/config at this checkout since the test app has no node_modules
+    // runs the script and loads what it wrote. the app has no node_modules, so roosevelt/config is loaded from this repo
     function migrateAndLoad (dir) {
-      execFileSync(process.execPath, [path.join(__dirname, '../lib/scripts/migrateConfig.js'), dir], { encoding: 'utf8' })
+      migrate(dir)
       const file = path.join(dir, 'roosevelt.config.js')
       const written = fs.readFileSync(file, 'utf8').replace("require('roosevelt/config')", `require(${JSON.stringify(path.join(__dirname, '../config'))})`)
       const loadable = path.join(dir, 'loadable.config.js')
@@ -285,7 +314,6 @@ describe('config file', () => {
     })
 
     it('should keep the type of a param when a templated value is nothing but that param', () => {
-      // the old syntax turned what it produced back into a number or boolean, and the string 'false' would count as true
       const dir = freshDir()
       fs.outputJsonSync(path.join(dir, 'rooseveltConfig.json'), {
         localhostOnly: '${hostPublic}', // eslint-disable-line no-template-curly-in-string

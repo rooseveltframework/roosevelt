@@ -47,7 +47,7 @@ describe('wildcard matching', () => {
     })
   })
 
-  // these matter because this function decides which routes skip CSRF checks, so a rule must never match more than it says
+  // a rule that matched more than it says could exempt routes from csrf protection
   describe('rules that must not match more than they say', () => {
     it('should not treat a leading exclamation point as matching everything else', () => {
       assert.strictEqual(wildcardMatch('/api/foo', ['!/api/bar']), false, 'a rule like this must not exempt every other route')
@@ -58,7 +58,6 @@ describe('wildcard matching', () => {
       assert.strictEqual(wildcardMatch('/api/bar', ['!/api/bar']), false)
     })
 
-    // node and bun disagree on the next few by default, so these hold them to the same answers
     it('should not match a name that starts with a dot unless the rule spells the dot out', () => {
       assert.strictEqual(wildcardMatch('/.env', ['/*']), false)
       assert.strictEqual(wildcardMatch('/api/.hidden/foo', ['/api/**']), false)

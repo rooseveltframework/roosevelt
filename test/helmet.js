@@ -1,18 +1,17 @@
 const { describe, it, beforeEach, after } = require('node:test')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const helmet = require('helmet')
 const request = require('supertest')
 const captureLogs = require('./util/captureLogs')
 const roosevelt = require('../roosevelt')
 
-// these look at the headers an app sends, rather than at the options helmet was given, since the headers are all a browser goes by
 describe('helmet', () => {
   const appDir = path.join(__dirname, 'app/helmet')
 
-  // starts an app and hands back the headers of a page, requested over plain http unless told otherwise
+  // makes an app and returns the headers of a page of it
   async function headersWith (params, protocol = 'http') {
     const app = roosevelt({
       appDir,
@@ -22,7 +21,7 @@ describe('helmet', () => {
       expressSession: false,
       http: { enable: false },
       https: { enable: false },
-      trustProxy: true, // so that a header is all it takes to say the page was requested over https
+      trustProxy: true, // so that the X-Forwarded-Proto header sets the protocol
       logging: { methods: { http: false, info: false, warn: false, error: false } },
       onServerInit: app => app.get('router').get('/', (req, res) => res.send('a page')),
       ...params
@@ -31,13 +30,13 @@ describe('helmet', () => {
     return (await request(app.expressApp).get('/').set('X-Forwarded-Proto', protocol).expect(200)).headers
   }
 
-  // the directives of a content security policy, each with a list of its values
+  // gets each directive of a content security policy with a list of its values
   function directivesOf (headers) {
     const directives = headers['content-security-policy'].split(';').map(directive => directive.trim().split(/\s+/))
     return Object.fromEntries(directives.map(([name, ...values]) => [name, values]))
   }
 
-  // the same for helmet's own default policy
+  // gets the same for helmet's default policy
   function helmetDefaults () {
     return Object.fromEntries(Object.entries(helmet.contentSecurityPolicy.getDefaultDirectives()).map(([name, values]) => [name, [...values]]))
   }
@@ -60,7 +59,7 @@ describe('helmet', () => {
       assert.deepStrictEqual(directivesOf(await headersWith({}, 'https')), expected)
     })
 
-    // a browser told to upgrade insecure requests asks for a page's css, js, and images over https, and they fail to load if there is no https to ask over. see https://github.com/rooseveltframework/roosevelt/issues/964
+    // see https://github.com/rooseveltframework/roosevelt/issues/964
     it('should have browsers load everything over https only on a page that was itself requested over https', async () => {
       assert.ok('upgrade-insecure-requests' in directivesOf(await headersWith({}, 'https')))
       assert.strictEqual('upgrade-insecure-requests' in directivesOf(await headersWith({}, 'http')), false)
@@ -82,7 +81,7 @@ describe('helmet', () => {
       assert.deepStrictEqual(directivesOf(headers), { ...helmetDefaults(), 'img-src': ['*'] })
     })
 
-    // helmet adds the directive to any policy that uses its defaults, so an app that only wanted to allow images from anywhere would lose its css, js, and images over plain http
+    // helmet adds the directive to any policy that uses its defaults
     it('should have browsers load everything over https only on a page that was itself requested over https', async () => {
       for (const contentSecurityPolicy of [{ directives: { 'img-src': ['*'] } }, { directives: {} }, {}]) {
         const withIt = directivesOf(await headersWith({ helmet: { contentSecurityPolicy } }, 'https'))
@@ -134,7 +133,7 @@ describe('helmet', () => {
     }
   })
 
-  // helmet 9 refuses some values helmet 8 accepted, so an app that has one stops starting when it updates roosevelt, and the deprecation checker is what says how to fix it
+  // helmet 9 refuses some values that helmet 8 accepted
   describe('a config written for helmet 8', () => {
     const configs = [
       {

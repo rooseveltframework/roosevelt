@@ -2,13 +2,13 @@
 
 - `clientControllers` *[Object]*: Allows you to expose controller (route) file code to frontend JS for client-side routing.
   - `enable` *[Boolean]*: Whether or not to bundle controller files.
-  - `exposeAll` *[Boolean]*: Option to expose all templates.
+  - `exposeAll` *[Boolean]*: Option to expose all controllers.
   - `blocklist` *[Array of Strings]*: List of files or folders to exclude when `exposeAll` is enabled.
-    - Can also be set declaratively by putting a `// roosevelt-blocklist` comment at the top of any controller file.
+    - Can also be set declaratively by putting a `// roosevelt-blocklist` comment on the first line of any controller file.
   - `allowlist` *[Object of Arrays]*: List of JS files to create mapped to which controller files to expose.
     - Example: `{ "mainPages.js": ["index.js", "about.js"] }`
     - Each list can also be a single glob string, such as `"pages/*"`.
-    - Can also be set declaratively by putting a `// roosevelt-allowlist file_path` comment at the top of any controller file.
+    - Can also be set declaratively by putting a `// roosevelt-allowlist file_path` comment on the first line of any controller file.
   - `defaultBundle` *[String]*: File name for the default JS controller bundle.
   - `output` *[String]*: Subdirectory within `buildFolder` to write JS controller bundles to.
 
@@ -29,7 +29,7 @@ Default: *[Object]*
   - `enable` *[Boolean]*: Whether or not to write frontend models.
   - `exposeAll` *[Boolean]*: Option to write one for every model.
   - `blocklist` *[Array of Strings]*: List of files or folders to exclude when `exposeAll` is enabled.
-    - Can also be set declaratively by putting a `// roosevelt-blocklist` comment at the top of any model file.
+    - Can also be set declaratively by putting a `// roosevelt-blocklist` comment on the first line of any model file.
   - `allowlist` *[Array of Strings]*: List of models to expose. When set, it is the whole list and `exposeAll` is ignored.
   - `apiRoute` *[String]*: The path the generated models post to. A model named `homepage` posts to `apiRoute` + `/homepage`.
   - `output` *[String]*: Subdirectory within `buildFolder` to write the frontend models to.
@@ -121,11 +121,11 @@ module.exports = async (req, res) => {
   - `enable` *[Boolean]*: Whether or not to bundle view files.
   - `exposeAll` *[Boolean]*: Option to expose all templates.
   - `blocklist` *[Array of Strings]*: List of files or folders to exclude when `exposeAll` is enabled.
-    - Can also be set declaratively by putting a `<!-- roosevelt-blocklist -->` tag at the top of any template.
+    - Can also be set declaratively by putting a `<!-- roosevelt-blocklist -->` tag, or a comment in your templating system's own syntax, on the first line of any template.
   - `allowlist` *[Object of Arrays]*: List of JS files to create mapped to which view files to expose.
     - Example: `{ "mainPages.js": ["baseLayout.html", "footer.html"] }`
     - Each list can also be a single glob string, such as `"pages/*"`.
-    - Can also be set declaratively by putting a `<!-- roosevelt-allowlist file_path -->` tag at the top of any template.
+    - Can also be set declaratively by putting a `<!-- roosevelt-allowlist file_path -->` tag, or a comment in your templating system's own syntax, on the first line of any template.
   - `defaultBundle` *[String]*: File name for the default JS view bundle.
   - `output` *[String]*: Subdirectory within `buildFolder` to write JS view bundles to.
   - `minify` *[Boolean]*: Option to minify templates that are exposed via this feature.

@@ -1,3 +1,40 @@
+## 0.34.12
+
+- Added "did you mean?" suggestions for misspelled params, modes, session store presets, JS bundlers, CSS preprocessors, and bundle `env` values.
+- Fixed an app's original files being deleted when a folder was moved from `copy` to `symlinks`, or when a `copy` entry whose source is a symlink was removed.
+- Fixed bundles with `env` set to `production` not being built in production-proxy mode.
+- Fixed an unknown `expressSessionStore.preset` silently keeping sessions in memory.
+- Fixed `startServer` serving an app that was still initializing when `initServer` was called without waiting for it.
+- Fixed open requests sometimes being cut off during a graceful shutdown when HTTP and HTTPS are both enabled.
+- Fixed a path in `.gitignore`, such as `docs/index.html`, applying to every file or folder with that name.
+- Fixed static pages being deleted from the public folder when their view engine could not be loaded.
+- Fixed pages that were added or edited while the app was running staying in the public folder after they were deleted.
+- Fixed `ref` reading params before the mode, environment variables, and command line flags were applied to them.
+- Fixed `PORT` and `NODE_PORT` overriding an HTTP port set with a renamed environment variable or a command line flag.
+- Fixed `prodSourceMaps` having no effect on CSS when minification is enabled.
+- Fixed CSS source maps not loading when `versionedPublic`, `routePrefix`, or an alternate destination in `css.allowlist` is set, and not being updated by edits that leave the CSS the same.
+- Fixed Stylus source maps listing the full path of each imported file on Windows.
+- Fixed Less stylesheets in subfolders not being able to import files beside them.
+- Fixed Stylus stylesheets failing to build after a file they import was moved while the app was running.
+- Fixed esbuild bundles that set `absWorkingDir` being built again on every start.
+- Fixed `roosevelt-allowlist` comments in views only working when written as HTML comments.
+- Fixed `html.models` entries for pages in subfolders not working on Windows.
+- Fixed the sitemap failing when it has hundreds of thousands of URLs.
+- Fixed public files being cached for a year when `versionedPublic` is enabled but the app has no version.
+- Fixed the cookies of expired sessions not being cleared when `expressSession.cookie.domain` is set.
+- Fixed catch-all routes being put out of order when an app has more than two.
+- Fixed routes added after the controllers, such as in `onServerInit`, always being listed as GET.
+- Fixed frontend reload answering each browser twice after the server was stopped and started again.
+- Fixed `minifyHtmlAttributes` going by the mode of another app in the same process.
+- Fixed PNG favicons being served as `image/x-icon`.
+- Fixed `roosevelt-generate-*` commands ignoring misspelled flags.
+- Fixed `roosevelt-migrate-config` saying there is nothing to migrate when a JSON config has a syntax error.
+- Fixed errors that did not say why a JS bundler, CSS preprocessor, or view engine could not be loaded, why a views or controllers bundle could not be built, or what was thrown when it was not an `Error`.
+- Fixed the first CSS error in a build being logged twice.
+- Fixed an error on every start about files in `symlinks` that Windows links as hard links.
+- Fixed Roosevelt's own logs being colored when `NO_COLOR` is set.
+- Updated dependencies.
+
 ## 0.34.11
 
 - Fixed apps that set their own `helmet.contentSecurityPolicy` still sending `upgrade-insecure-requests` with pages requested over plain HTTP, even though their policy does not mention it, which stops those pages from loading their CSS, JS, and images when the app has no HTTPS. As with the default policy, it is now only sent with pages requested over HTTPS. To decide it yourself, set the directive in your policy: `[]` sends it with every page, and `null` sends it with none.

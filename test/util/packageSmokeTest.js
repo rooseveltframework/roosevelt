@@ -1,7 +1,5 @@
-// packs roosevelt the way npm would publish it, installs it into a throwaway app, and checks that the result actually works
-//
-// this is separate from the main test suite because it hits the network and takes about a minute, but it catches a class of problem the suite structurally cannot: the suite runs against this repo, where every dependency is already present, so it can never notice a file missing from the published package or a peer dependency that the app has to supply for itself
-const fs = require('fs-extra')
+// packs roosevelt the way npm publishes it, installs that into a temporary app, and checks that it works. this finds files and dependencies that are missing from the package. it uses the network and takes about a minute
+const fs = require('./fs')
 const os = require('os')
 const path = require('path')
 const { execFileSync, spawnSync } = require('child_process')
@@ -21,14 +19,12 @@ function check (description, passed, detail) {
   }
 }
 
-// npm is npm.cmd on windows, and execFileSync does not find it without the shell
+// npm is a .cmd file on windows, which only a shell can run
 function npm (args, cwd) {
   return execFileSync('npm', args, { cwd, encoding: 'utf8', shell: true, stdio: 'pipe' })
 }
 
-// starts the throwaway app and hands back everything it printed, so the checks can look for specific messages
-//
-// both streams are captured because roosevelt logs warnings and errors to stderr, and those are most of what is worth asserting on here
+// starts the temporary app and returns everything it printed
 function startApp () {
   const result = spawnSync(process.execPath, ['app.js'], { cwd: appDir, encoding: 'utf8' })
   const output = `${result.stdout || ''}${result.stderr || ''}`
@@ -81,11 +77,7 @@ try {
   check('roosevelt no longer asks for express', !declared.includes('add `express` to your dependencies'), declared.slice(0, 300))
 
   console.log('\nthe config helper apps import to write a config file')
-  // this is checked from a real install because `require('roosevelt/config')` resolves by file path, so dropping config.js from the files list would break every app's config with nothing in the suite noticing
-  //
-  // the ref has to be read back rather than merely constructed: sourceParams requires config files inside a try/catch, so a config that failed to load would be dropped in silence and the app would run on defaults
-  //
-  // both params default to false and nothing in param sourcing rewrites either one, so a true can only have come from this file
+  // both of these params default to false, so they are only true if the config file loaded
   fs.writeFileSync(path.join(appDir, 'roosevelt.config.js'), `const rooseveltConfig = require('roosevelt/config')
 module.exports = {
   versionedPublic: true,
@@ -110,13 +102,12 @@ console.log('PROBE ' + JSON.stringify(params.versionedPublic) + ' ' + JSON.strin
   check('the app starts on express 4', !onExpress4.includes('FAILED TO START'), onExpress4.slice(0, 300))
 
   console.log('\nthe commands roosevelt ships')
-  // these only work from a real install, because they rely on npm linking them into node_modules/.bin
   const bins = fs.readdirSync(path.join(appDir, 'node_modules', '.bin')).filter(entry => entry.startsWith('roosevelt-'))
   for (const bin of ['roosevelt-generate-certs', 'roosevelt-generate-secrets', 'roosevelt-generate-session-secret', 'roosevelt-migrate-config']) {
     check(`${bin} is installed`, bins.includes(bin))
   }
   const secretRun = spawnSync('npx', ['roosevelt-generate-session-secret'], { cwd: appDir, encoding: 'utf8', shell: true })
-  check('roosevelt-generate-session-secret runs and writes a secret', secretRun.status === 0 && fs.pathExistsSync(path.join(appDir, 'secrets', 'sessionSecret.json')), `exit ${secretRun.status}`)
+  check('roosevelt-generate-session-secret runs and writes a secret', secretRun.status === 0 && fs.existsSync(path.join(appDir, 'secrets', 'sessionSecret.json')), `exit ${secretRun.status}`)
 
   console.log('\nwith express missing entirely')
   fs.rmSync(path.join(appDir, 'node_modules', 'express'), { recursive: true, force: true })

@@ -62,7 +62,7 @@ Roosevelt supplies several variables to Express that you may find handy. Access 
 - `httpServer`: The [http server](https://nodejs.org/api/http.html#http_class_http_server) created by Roosevelt.
 - `httpsServer`: The [https server](https://nodejs.org/api/https.html#https_class_https_server) created by Roosevelt.
 - `jsPath`: Full path on the file system to where your app's JS source files are located.
-- `logger`: The [roosevelt-logger](https://rooseveltframework.org/docs/roosevelt-logger) module Roosevelt uses internally. Used for console logging.
+- `logger`: The [roosevelt-logger](https://rooseveltframework.org/docs/roosevelt-logger) module Roosevelt uses internally. Used for console logging. To color a log or part of one, use its `style` method, e.g. `logger.log(logger.style('green', 'text'))`.
 - `modelsPath`: Full path on the file system to where your app's models folder is located.
 - `package`: The contents of `package.json`.
 - `params`: The parameters you sent to Roosevelt.
@@ -88,6 +88,6 @@ Roosevelt supplies several variables to Express that you may find handy. Access 
 Additionally the Roosevelt constructor returns the following object:
 
 - `expressApp` *[Object]*: The [Express app](http://expressjs.com/api.html#express) created by Roosevelt.
-- `initServer(callback)` or `init(callback)` *[async Function]*: Starts the HTML validator, sets up some middleware, runs the CSS and JS preprocessors, and maps routes, but does not start the HTTP server. Call this method manually first instead of `startServer` if you need to setup the Express app, but still need to do additional setup before the HTTP server is started. This method is automatically called by `startServer` once per instance if it has not yet already been called. Takes an optional callback.
+- `initServer()` or `init()` *[async Function]*: Starts the HTML validator, sets up some middleware, runs the CSS and JS preprocessors, and maps routes, but does not start the HTTP server. Call this method manually first instead of `startServer` if you need to setup the Express app, but still need to do additional setup before the HTTP server is started. This method is automatically called by `startServer` once per instance if it has not yet already been called.
 - `startServer()` or `start()` *[async Function]*: Calls the `listen` method of `http`, `https`, or both (depending on your configuration) to start the web server with Roosevelt's config.
 - `stopServer(params)` or `stop(params)` *[Function]*: Stops the server from accepting new connections before exiting and takes an optional argument `stopServer({ persistProcess: true })` which will allow the process to remain active after the server has closed.

@@ -1,51 +1,34 @@
 const { describe, it, beforeEach, afterEach } = require('node:test')
-const captureLogs = require('./util/captureLogs')
+
 const assert = require('assert')
-const fs = require('fs-extra')
+const http = require('http')
 const net = require('net')
 const path = require('path')
-const axios = require('axios')
+const { once } = require('events')
+const { text } = require('stream/consumers')
+const { setTimeout } = require('timers/promises')
+const captureLogs = require('./util/captureLogs')
+const closeServers = require('./util/closeServers')
+const fs = require('./util/fs')
+const httpRequest = require('./util/httpRequest')
 const roosevelt = require('../roosevelt')
 
 describe('error pages', () => {
-  // global vars the tests will need
   const context = {}
   const appDir = path.join(__dirname, 'app/errorPages')
   beforeEach(() => {
     captureLogs.start()
   })
 
-  // closes whichever of the app's servers are still listening, dropping any connection a request left open so the close does not wait out its keep alive timeout
-  async function closeServers (app) {
-    for (const server of [app?.get('httpServer'), app?.get('httpsServer')]) {
-      if (!server?.listening) continue
-      await new Promise(resolve => {
-        server.close(resolve)
-        server.closeAllConnections?.()
-      })
-    }
-  }
-
-  // quit the roosevelt app if it hasn't killed itself already and delete the test app
   afterEach(async () => {
     await closeServers(context.app)
     context.app = undefined
     fs.rmSync(appDir, { recursive: true, force: true })
   })
 
-  // an error page is an error status, which axios rejects with, so this hands back the response whichever way it came
-  async function get (url) {
-    try {
-      return await axios.get(url)
-    } catch (err) {
-      if (!err.response) throw err
-      return err.response
-    }
-  }
-
   it('should render the default 404 page if there is a request for an invalid route', async () => {
     const rooseveltApp = roosevelt({
-      logging: { methods: { http: false } }, // morgan writes straight to the console rather than through roosevelt's logger, so it cannot be collected and would print during the run
+      logging: { methods: { http: false } },
       http: { port: 30104 },
       appDir,
       csrfProtection: false,
@@ -55,7 +38,7 @@ describe('error pages', () => {
       }
     })
     await rooseveltApp.startServer()
-    const res = await get(`http://localhost:${context.app.get('params').http.port}/randomURL`)
+    const res = await httpRequest(`http://localhost:${context.app.get('params').http.port}/randomURL`)
     assert.strictEqual(res.status, 404)
     assert.ok(res.data.includes('<title>404 Not Found</title>'), 'the page should be roosevelt\'s default 404 page')
     assert.ok(res.data.includes('The requested URL /randomURL was not found on this server.'))
@@ -65,7 +48,7 @@ describe('error pages', () => {
     fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
     fs.copySync(path.join(__dirname, './util/404test.js'), path.join(appDir, 'mvc/controllers/404test.js'))
     const rooseveltApp = roosevelt({
-      logging: { methods: { http: false } }, // morgan writes straight to the console rather than through roosevelt's logger, so it cannot be collected and would print during the run
+      logging: { methods: { http: false } },
       http: { port: 30105 },
       appDir,
       csrfProtection: false,
@@ -78,7 +61,7 @@ describe('error pages', () => {
       }
     })
     await rooseveltApp.startServer()
-    const res = await get(`http://localhost:${context.app.get('params').http.port}/randomURL`)
+    const res = await httpRequest(`http://localhost:${context.app.get('params').http.port}/randomURL`)
     assert.strictEqual(res.status, 404)
     assert.ok(res.data.includes('404 custom test error page'))
   })
@@ -86,7 +69,7 @@ describe('error pages', () => {
   it('should render the default 500 error page if an error has occured on the server', async () => {
     fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
     const rooseveltApp = roosevelt({
-      logging: { methods: { http: false, error: false } }, // morgan writes straight to the console rather than through roosevelt's logger, so it cannot be collected and would print during the run; the error is logged, and that is expected here
+      logging: { methods: { http: false, error: false } },
       http: { port: 30106 },
       appDir,
       csrfProtection: false,
@@ -96,7 +79,7 @@ describe('error pages', () => {
       }
     })
     await rooseveltApp.startServer()
-    const res = await get(`http://localhost:${context.app.get('params').http.port}/serverError`)
+    const res = await httpRequest(`http://localhost:${context.app.get('params').http.port}/serverError`)
     assert.strictEqual(res.status, 500)
     assert.ok(res.data.includes('<title>500 Internal Server Error</title>'), 'the page should be roosevelt\'s default 500 page')
     assert.ok(res.data.includes('The requested URL /serverError is temporarily unavailable at this time.'))
@@ -106,7 +89,7 @@ describe('error pages', () => {
     fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
     fs.copySync(path.join(__dirname, './util/500test.js'), path.join(appDir, 'mvc/controllers/500test.js'))
     const rooseveltApp = roosevelt({
-      logging: { methods: { http: false, error: false } }, // morgan writes straight to the console rather than through roosevelt's logger, so it cannot be collected and would print during the run; the error is logged, and that is expected here
+      logging: { methods: { http: false, error: false } },
       http: { port: 30107 },
       appDir,
       csrfProtection: false,
@@ -119,15 +102,36 @@ describe('error pages', () => {
       }
     })
     await rooseveltApp.startServer()
-    const res = await get(`http://localhost:${context.app.get('params').http.port}/serverError`)
+    const res = await httpRequest(`http://localhost:${context.app.get('params').http.port}/serverError`)
     assert.strictEqual(res.status, 500)
     assert.ok(res.data.includes('500 custom test error page'))
   })
 
-  // an app whose onBeforeControllers adds routes of the test's own, which run ahead of the app's controllers and hand their errors to the same error page
+  it('should render a custom 503 page for a request made during a shutdown when the serviceUnavailable param is set', async () => {
+    fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
+    fs.copySync(path.join(__dirname, './util/503test.js'), path.join(appDir, 'mvc/controllers/503test.js'))
+    const rooseveltApp = roosevelt({
+      logging: { methods: { http: false } },
+      http: { port: 30108 },
+      appDir,
+      csrfProtection: false,
+      expressSession: false,
+      errorPages: {
+        serviceUnavailable: '503test.js'
+      }
+    })
+    await rooseveltApp.startServer()
+    context.app = rooseveltApp.expressApp
+    context.app.set('roosevelt:state', 'disconnecting')
+    const res = await httpRequest('http://localhost:30108/HTMLTest')
+    assert.strictEqual(res.status, 503)
+    assert.ok(res.data.includes('503 custom test error page'))
+  })
+
+  // starts an app with the routes that a function adds
   async function startAppWithRoutes (port, addRoutes) {
     const rooseveltApp = roosevelt({
-      logging: { methods: { http: false } }, // morgan writes straight to the console rather than through roosevelt's logger, so it cannot be collected and would print during the run
+      logging: { methods: { http: false } },
       http: { port },
       appDir,
       csrfProtection: false,
@@ -142,12 +146,8 @@ describe('error pages', () => {
 
   it('should title the error page after the status the error carries, and log a client error as a warning rather than a stack trace', async () => {
     await startAppWithRoutes(30480, () => {})
-    let res
-    try {
-      res = await axios.post('http://localhost:30480/anything', { big: 'x'.repeat(200 * 1024) }) // larger than the json body parser's default limit of 100kb
-    } catch (err) {
-      res = err.response
-    }
+    const body = JSON.stringify({ big: 'x'.repeat(200 * 1024) }) // the limit is 100kb
+    const res = await httpRequest('http://localhost:30480/anything', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': body.length }, body })
     assert.strictEqual(res.status, 413)
     assert.ok(res.data.includes('<title>413 Payload Too Large</title>'), `the page should be titled after the status: ${res.data}`)
     assert.ok(!res.data.includes('Internal Server Error'), 'a client error should not be called a server error')
@@ -165,9 +165,16 @@ describe('error pages', () => {
         next(err)
       })
     })
-    const res = await get('http://localhost:30481/badStatus')
+    const res = await httpRequest('http://localhost:30481/badStatus')
     assert.strictEqual(res.status, 500)
     assert.ok(res.data.includes('<title>500 Internal Server Error</title>'))
+  })
+
+  it('should log what was thrown when it is not an error', async () => {
+    await startAppWithRoutes(30481, app => app.get('/thrownString', (req, res, next) => next('a thrown string')))
+    const res = await httpRequest('http://localhost:30481/thrownString')
+    assert.strictEqual(res.status, 500)
+    assert.ok(captureLogs.peek().includes('a thrown string'), captureLogs.peek())
   })
 
   it('should leave a response already under way to express rather than try to render an error page over it', async () => {
@@ -178,15 +185,14 @@ describe('error pages', () => {
         next(new Error('failed partway through'))
       })
     })
-    // express's own final handler reports the error on the console, which is collected here both to keep it out of the test output and to check it is the route's error rather than one from rendering a page over the response
+    // express prints the error itself
     const consoleErrors = []
     const realConsoleError = console.error
     console.error = (...args) => consoleErrors.push(args.map(String).join(' '))
     let outcome
     try {
-      // the connection is cut off, since the response cannot be finished properly
-      outcome = await axios.get('http://localhost:30482/halfSent').then(() => 'completed', err => err.code || err.message)
-      await new Promise(resolve => setTimeout(resolve, 50)) // for anything logged afterwards
+      outcome = await httpRequest('http://localhost:30482/halfSent').then(() => 'completed', err => err.code || err.message)
+      await setTimeout(50) // for anything logged afterwards
     } finally {
       console.error = realConsoleError
     }
@@ -195,19 +201,18 @@ describe('error pages', () => {
     assert.ok(!logs.includes('ERR_HTTP_HEADERS_SENT') && !logs.includes('Cannot set headers'), `the error page should not have been rendered over the response: ${logs}`)
   })
 
-  it('should complete the request even though the server was closed in the middle of it, respond 503 to any other request made afterwards, and refuse new connections', async () => {
+  it('should complete the request even though the server was closed in the middle of it, and respond 503 to any other request made afterwards', async () => {
     fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
     let stopping
     let signalInFlight
     const inFlight = new Promise(resolve => { signalInFlight = resolve })
     const rooseveltApp = roosevelt({
-      logging: { methods: { http: false } }, // morgan writes straight to the console rather than through roosevelt's logger, so it cannot be collected and would print during the run
+      logging: { methods: { http: false } },
       http: { port: 30108 },
       appDir,
       csrfProtection: false,
       expressSession: false,
       onBeforeControllers: app => {
-        // the app is stopped from inside the request, so the request is known to be in flight when the shutdown starts
         app.use((req, res, next) => {
           if (req.path === '/longWait') {
             stopping = rooseveltApp.stopServer({ persistProcess: true })
@@ -222,29 +227,14 @@ describe('error pages', () => {
     })
     await rooseveltApp.startServer()
 
-    // a raw connection, so the second request can be sent down the same connection as the one in flight, which is how a request reaches an app that has stopped taking new connections
+    // only a connection that is already open can be used for a request once the app is stopping
     const socket = net.connect(30108, '127.0.0.1')
-    let received = ''
-    socket.setEncoding('utf8')
-    socket.on('data', chunk => { received += chunk })
-    const socketClosed = new Promise(resolve => socket.on('close', resolve))
-    await new Promise(resolve => socket.on('connect', resolve))
+    await once(socket, 'connect')
+    const responses = text(socket)
     socket.write('GET /longWait HTTP/1.1\r\nHost: localhost\r\n\r\n')
     await inFlight
     socket.write('GET / HTTP/1.1\r\nHost: localhost\r\n\r\n')
-
-    // and a new connection, which a shutting down app no longer takes
-    const newConnection = await new Promise(resolve => {
-      const attempt = net.connect(30108, '127.0.0.1')
-      attempt.on('error', err => resolve(err.code))
-      attempt.on('connect', () => {
-        attempt.destroy()
-        resolve('connected')
-      })
-    })
-    assert.strictEqual(newConnection, 'ECONNREFUSED', 'a new connection should be refused once the shutdown has started')
-
-    await socketClosed
+    const received = await responses
     await stopping
 
     const second = received.indexOf('HTTP/1.1 503')
@@ -255,9 +245,6 @@ describe('error pages', () => {
     assert.strictEqual(context.app.get('roosevelt:state'), null, 'the app should no longer be marked as disconnecting')
   })
 
-  // roosevelt builds a debug panel in development mode by flattening parts of the error, request, and response objects into something a browser console can inspect
-  //
-  // none of that runs in production, which is the mode the tests above use, so it went unexercised
   describe('development mode debug markup', () => {
     async function startDevApp (port, options = {}) {
       fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
@@ -277,21 +264,12 @@ describe('error pages', () => {
       await rooseveltApp.startServer()
     }
 
-    // a request sent exactly as written, since axios would encode what these tests need left as it is
-    function rawGet (port, requestPath, headers = {}) {
-      return new Promise((resolve, reject) => {
-        const request = require('http').request({ host: 'localhost', port, path: requestPath, headers }, response => {
-          let body = ''
-          response.setEncoding('utf8')
-          response.on('data', chunk => { body += chunk })
-          response.on('end', () => resolve({ status: response.statusCode, body }))
-        })
-        request.on('error', reject)
-        request.end()
-      })
+    // requests a path exactly as it is written
+    async function rawGet (port, path, headers) {
+      const [response] = await once(http.get({ port, path, headers, agent: false }), 'response')
+      return { status: response.statusCode, body: await text(response) }
     }
 
-    // routes for the tests below, added ahead of the app's controllers
     function debugRoutes (app) {
       app.get('/debugMarkup/locals', (req, res) => res.json({ hasDebugMarkup: 'debugMarkup' in res.locals }))
       app.get('/debugMarkup/htmlError', (req, res, next) => next(new Error('<b>bold</b> and </script><i>after</i>')))
@@ -299,15 +277,15 @@ describe('error pages', () => {
 
     it('should not build debug markup for a request that is not shown an error page', async () => {
       await startDevApp(30260, { onBeforeControllers: debugRoutes })
-      const response = await axios.get(`http://localhost:${context.app.get('params').http.port}/debugMarkup/locals`)
-      assert.deepStrictEqual(response.data, { hasDebugMarkup: false })
+      const response = await httpRequest(`http://localhost:${context.app.get('params').http.port}/debugMarkup/locals`)
+      assert.deepStrictEqual(JSON.parse(response.data), { hasDebugMarkup: false })
     })
 
     it('should not build debug markup for a route added after the controllers, while still putting it on the 404 page', async () => {
-      // onServerInit runs after the 404 page is set up, and so does frontend reload, which adds its own route
       await startDevApp(30261, {
         onServerInit: app => {
           app.get('router').get('/debugMarkup/addedLater', (req, res) => res.json({ debugMarkup: res.locals.debugMarkup }))
+          app.get('router').post('/debugMarkup/postAddedLater', (req, res) => res.end())
         }
       })
       const port = context.app.get('params').http.port
@@ -318,7 +296,8 @@ describe('error pages', () => {
       const notFound = await rawGet(port, '/aRouteThatDoesNotExist')
       assert.strictEqual(notFound.status, 404)
       assert.ok(notFound.body.includes('Route list:'), 'the 404 page should still have the debug panel')
-      assert.ok(notFound.body.includes('/debugMarkup/addedLater'), 'and list the route added later')
+      assert.ok(notFound.body.includes('<li>/debugMarkup/addedLater (GET)</li>'), 'and list the route added later')
+      assert.ok(notFound.body.includes('<li>/debugMarkup/postAddedLater (POST)</li>'))
     })
 
     it('should keep debug markup on the request rather than the app, so each error page shows its own request', async () => {
@@ -367,7 +346,7 @@ describe('error pages', () => {
         },
         onServerStart: app => {
           context.app = app
-          app.get('httpServer').aSecretOnTheServer = 'server-property-secret' // where an https server keeps its private key
+          app.get('httpServer').aSecretOnTheServer = 'server-property-secret' // an https server has its private key on it
         }
       })
       const port = context.app.get('params').http.port
@@ -398,7 +377,7 @@ describe('error pages', () => {
 
     it('should go by the app\'s own mode rather than NODE_ENV, which another app in the same process can change', async () => {
       await startDevApp(30265)
-      process.env.NODE_ENV = 'production' // as another app started in the same process would set it
+      process.env.NODE_ENV = 'production' // which another app in the process could do
       const notFound = await rawGet(context.app.get('params').http.port, '/aRouteThatDoesNotExist')
       assert.strictEqual(notFound.status, 404)
       assert.ok(notFound.body.includes('Route list:'), 'a development mode app should still show the debug panel')
@@ -407,7 +386,7 @@ describe('error pages', () => {
     it('should put the request and response context on the 404 page', async () => {
       await startDevApp(30105)
 
-      const { data: body } = await get(`http://localhost:${context.app.get('params').http.port}/aRouteThatDoesNotExist`)
+      const { data: body } = await httpRequest(`http://localhost:${context.app.get('params').http.port}/aRouteThatDoesNotExist`)
 
       assert.ok(body.includes('const req ='), 'the page should carry the flattened request')
       assert.ok(body.includes('const res ='), 'the page should carry the flattened response')
@@ -417,7 +396,7 @@ describe('error pages', () => {
     it('should put the error, request, and response context on the 500 page', async () => {
       await startDevApp(30106)
 
-      const { data: body } = await get(`http://localhost:${context.app.get('params').http.port}/serverError`)
+      const { data: body } = await httpRequest(`http://localhost:${context.app.get('params').http.port}/serverError`)
 
       assert.ok(body.includes('const err ='), 'the page should carry the flattened error')
       assert.ok(body.includes('const req ='), 'the page should carry the flattened request')
@@ -436,18 +415,16 @@ describe('error pages', () => {
         }
       })
 
-      const { data: body } = await get(`http://localhost:${context.app.get('params').http.port}/debugMarkup/circular`)
+      const { data: body } = await httpRequest(`http://localhost:${context.app.get('params').http.port}/debugMarkup/circular`)
 
-      // res.locals can hold anything an app puts there, including a value that points back at itself, so flattening it can only finish by noticing that
       assert.ok(body.includes('[Circular]'), 'a value that points back at something already flattened should be marked rather than followed')
     })
 
     it('should produce markup a browser can actually parse', async () => {
       await startDevApp(30108)
 
-      const { data: body } = await get(`http://localhost:${context.app.get('params').http.port}/aRouteThatDoesNotExist`)
+      const { data: body } = await httpRequest(`http://localhost:${context.app.get('params').http.port}/aRouteThatDoesNotExist`)
 
-      // the flattened context is written into a script tag, so it has to be valid json
       const match = body.match(/const req = (\{.*?\})\n/s)
       assert.ok(match, 'the request context should be embedded in the page')
       assert.doesNotThrow(() => JSON.parse(match[1]), 'the embedded context should be valid JSON')

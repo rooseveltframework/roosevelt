@@ -1,8 +1,5 @@
-const test = {}
-// test.inventoryNum is there to help test that Roosevelt will throw an error if the controller is coded incorrectly
-module.exports = (router) => {
-  router.route('/err').get(test.inventoryNum, (req, res) => {
-    const count = test.inventoryNum + 1
-    res.send(count)
-  })
+const handlers = {}
+
+module.exports = router => {
+  router.route('/err').get(handlers.missing) // express throws an error for a handler that is not a function
 }

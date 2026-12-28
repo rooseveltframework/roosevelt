@@ -1,222 +1,203 @@
 const { describe, it, beforeEach, afterEach } = require('node:test')
-const captureLogs = require('./util/captureLogs')
+
 const assert = require('assert')
-const fs = require('fs-extra')
+const express = require('express')
+const nodeFs = require('fs')
 const path = require('path')
-const axios = require('axios')
+const captureLogs = require('./util/captureLogs')
+const closeServers = require('./util/closeServers')
+const fs = require('./util/fs')
+const httpRequest = require('./util/httpRequest')
 const expressVersion = require('../lib/tools/expressVersion')
 const roosevelt = require('../roosevelt')
 
 describe('routing', () => {
-  // global vars the tests will need
-  const context = {}
   const appDir = path.join(__dirname, 'app/routing')
+  const url = 'http://localhost:30130'
+  const catchAll = expressVersion(appDir) >= 5 ? '*all' : '*'
+  let app
+
+  const writeController = (file, source) => fs.outputFileSync(path.join(appDir, 'mvc/controllers', file), `module.exports = router => { ${source} }\n`)
+  const get = async path => (await httpRequest(`${url}${path}`)).data
+
+  async function start (options) {
+    app = roosevelt({
+      appDir,
+      logging: { methods: { http: false } },
+      http: { port: 30130 },
+      csrfProtection: false,
+      expressSession: false,
+      frontendReload: { enable: false },
+      ...options
+    })
+    await app.startServer()
+  }
+
   beforeEach(() => {
     captureLogs.start()
   })
 
-  // quit the roosevelt app if it hasn't killed itself already and delete the test app
   afterEach(async () => {
-    const server = context.app?.get('httpServer')
-    if (server?.listening) {
-      await new Promise(resolve => {
-        server.close(resolve)
-        server.closeAllConnections?.()
-      })
-    }
-    context.app = undefined
+    await closeServers(app?.expressApp)
+    app = undefined
     fs.rmSync(appDir, { recursive: true, force: true })
-  })
-
-  // an error status is something these tests assert on, so it is handed back rather than thrown
-  function get (url) {
-    return axios.get(url, { validateStatus: () => true })
-  }
-
-  async function start (options) {
-    const rooseveltApp = roosevelt({
-      logging: { methods: { http: false } }, // morgan writes straight to the console rather than through roosevelt's logger, so it cannot be collected and would print during the run
-      appDir,
-      expressSession: false,
-      onServerStart: app => {
-        context.app = app
-      },
-      ...options
-    })
-    await rooseveltApp.startServer()
-  }
-
-  it('should load controllers from a folder fs.access cannot see, as one inside an Electron app\'s asar archive is', async () => {
-    fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
-    // an asar archive's folders answer every check of whether they exist except fs.access, which fs.pathExists asks, and which says they are not there
-    const pathExists = fs.pathExists
-    fs.pathExists = async () => false
-    try {
-      await start({ http: { port: 30149 } })
-    } finally {
-      fs.pathExists = pathExists
-    }
-    const res = await get('http://localhost:30149/HTMLTest')
-    assert.strictEqual(res.status, 200, 'the controllers were not loaded')
-    assert.ok(res.data.includes('TitleX'))
   })
 
   it('should respond to a route handled in a controller file', async () => {
     fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
-    await start({ http: { port: 30130 } })
-    const res = await get('http://localhost:30130/HTMLTest')
-    assert.strictEqual(res.status, 200)
-    assert.ok(res.data.includes('TitleX'))
+    await start()
+
+    assert.ok((await get('/HTMLTest')).includes('TitleX'))
   })
 
-  it('should resolve a request to a public file', async () => {
-    fs.outputFileSync(path.join(appDir, 'public/text/hello.txt'), 'hello world')
-    await start({ http: { port: 30131 } })
-    const res = await get('http://localhost:30131/text/hello.txt')
-    assert.strictEqual(res.status, 200)
-    assert.strictEqual(res.data, 'hello world')
+  it('should load controllers in subfolders', async () => {
+    writeController('nested/folder/page.js', "router.get('/nested', (req, res) => res.send('nested page'))")
+    await start()
+
+    assert.strictEqual(await get('/nested'), 'nested page')
   })
 
-  it('should respond to route hosted in a subdirectory via routePrefix', async () => {
-    fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
-    await start({ http: { port: 30132 }, routePrefix: 'foo' })
-    const res = await get('http://localhost:30132/foo/HTMLTest')
-    assert.strictEqual(res.status, 200)
-    assert.ok(res.data.includes('TitleX'))
-    assert.strictEqual((await get('http://localhost:30132/HTMLTest')).status, 404, 'the route should not also be served without the prefix')
+  it('should load controllers from a folder that fs.access cannot see, such as one in the asar archive of an Electron app', async () => {
+    writeController('page.js', "router.get('/page', (req, res) => res.send('a page'))")
+    const { access, accessSync } = nodeFs
+    const missing = new Error('ENOENT')
+    nodeFs.access = (file, ...args) => args.at(-1)(missing)
+    nodeFs.accessSync = () => { throw missing }
+    try {
+      await start()
+    } finally {
+      Object.assign(nodeFs, { access, accessSync })
+    }
+
+    assert.strictEqual(await get('/page'), 'a page')
   })
 
-  it('should resolve a request to a public file hosted in a subdirectory via routePrefix', async () => {
-    fs.outputFileSync(path.join(appDir, 'public/text/hello.txt'), 'hello world')
-    await start({ http: { port: 30133 }, routePrefix: 'foo' })
-    const res = await get('http://localhost:30133/foo/text/hello.txt')
-    assert.strictEqual(res.status, 200)
-    assert.strictEqual(res.data, 'hello world')
-    assert.strictEqual((await get('http://localhost:30133/text/hello.txt')).status, 404, 'the file should not also be served without the prefix')
-  })
+  it('should skip a file in the controllers folder that is not a controller', async () => {
+    fs.copySync(path.join(__dirname, './util/faviconTest.ico'), path.join(appDir, 'mvc/controllers/faviconTest.ico'))
+    await start()
 
-  it('should be able to start the app normally without any controller errors, even though there is a non-controller file in the controller folder', async () => {
-    fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
-    fs.copyFileSync(path.join(__dirname, './util/faviconTest.ico'), path.join(appDir, 'mvc/controllers/faviconTest.ico'))
-    await start({ http: { port: 30152 } }) // an explicit port rather than the default, which sits inside the range the os hands out for outbound connections and so can be taken by another process on the machine
     const logs = captureLogs.peek()
-    assert.ok(logs.includes('Roosevelt Express HTTP server listening on port 30152 (production mode)'))
-    assert.ok(!logs.includes('failed to load controller file'), 'the non-controller file should be skipped rather than reported as a broken controller')
+    assert.ok(logs.includes('Roosevelt Express HTTP server listening on port 30130 (production mode)'))
+    assert.ok(!logs.includes('failed to load controller file'), logs)
+  })
+
+  it('should respond to a request for a public file', async () => {
+    fs.outputFileSync(path.join(appDir, 'public/text/hello.txt'), 'hello world')
+    await start()
+
+    assert.strictEqual(await get('/text/hello.txt'), 'hello world')
+  })
+
+  it('should serve routes and public files under the routePrefix only', async () => {
+    writeController('page.js', "router.get('/page', (req, res) => res.send('a page'))")
+    fs.outputFileSync(path.join(appDir, 'public/text/hello.txt'), 'hello world')
+    await start({ routePrefix: 'foo' })
+
+    assert.strictEqual(await get('/foo/page'), 'a page')
+    assert.strictEqual(await get('/foo/text/hello.txt'), 'hello world')
+    for (const path of ['/page', '/text/hello.txt']) assert.strictEqual((await httpRequest(`${url}${path}`)).status, 404, path)
+  })
+
+  it('should use the method that the X-HTTP-Method-Override header of a POST request names', async () => {
+    await start({
+      onServerInit: app => {
+        for (const method of ['get', 'post', 'delete']) app.get('router')[method]('/override', (req, res) => res.send(`${req.method}, sent as ${req.originalMethod}`))
+      }
+    })
+
+    for (const [method, header, expected] of [
+      ['POST', 'DELETE', 'DELETE, sent as POST'],
+      ['POST', 'delete, PUT', 'DELETE, sent as POST'],
+      ['POST', 'NOT-A-METHOD', 'POST, sent as POST'],
+      ['GET', 'DELETE', 'GET, sent as GET']
+    ]) {
+      const { data, headers } = await httpRequest(`${url}/override`, { method, headers: { 'X-HTTP-Method-Override': header } })
+      assert.strictEqual(data, expected, header)
+      assert.strictEqual(/X-HTTP-Method-Override/i.test(headers.vary), method === 'POST', headers.vary)
+    }
   })
 
   it('should load controllers with a route that has more than one path, or a regular expression for a path', async () => {
-    fs.outputFileSync(path.join(appDir, 'mvc/controllers/array.js'), "module.exports = router => { router.route(['/x', '/y']).get((req, res) => res.send('array')) }\n")
-    fs.outputFileSync(path.join(appDir, 'mvc/controllers/pattern.js'), "module.exports = router => { router.get(/^\\/post-[0-9]+$/, (req, res) => res.send('pattern')) }\n")
-    fs.outputFileSync(path.join(appDir, 'mvc/controllers/zlast.js'), "module.exports = router => { router.route('/last').get((req, res) => res.send('last')) }\n")
-    await start({ mode: 'development', frontendReload: { enable: false }, http: { port: 30154 } })
+    writeController('array.js', "router.route(['/x', '/y']).get((req, res) => res.send('array'))")
+    writeController('pattern.js', "router.get(/^\\/post-[0-9]+$/, (req, res) => res.send('pattern'))")
+    writeController('zlast.js', "router.route('/last').get((req, res) => res.send('last'))")
+    await start({ mode: 'development' })
 
-    assert.strictEqual(captureLogs.peek().includes('failed to load'), false, captureLogs.peek())
-    for (const [url, expected] of [['/x', 'array'], ['/y', 'array'], ['/post-12', 'pattern'], ['/last', 'last']]) {
-      const res = await get(`http://localhost:30154${url}`)
-      assert.strictEqual(res.status, 200, url)
-      assert.strictEqual(res.data, expected, url)
-    }
+    assert.ok(!captureLogs.peek().includes('failed to load'), captureLogs.peek())
+    for (const [path, expected] of [['/x', 'array'], ['/y', 'array'], ['/post-12', 'pattern'], ['/last', 'last']]) assert.strictEqual(await get(path), expected, path)
 
     // the 404 page lists the routes in development mode
-    const missing = await get('http://localhost:30154/post-none')
+    const missing = await httpRequest(`${url}/post-none`)
     assert.strictEqual(missing.status, 404)
     assert.ok(missing.data.includes('<title>404 Not Found</title>'))
-    assert.ok(missing.data.includes('<li>/x,/y (GET)</li>'), `expected the route with two paths to be listed, got: ${missing.data}`)
+    assert.ok(missing.data.includes('<li>/x,/y (GET)</li>'), missing.data)
   })
 
   it('should use a catch-all route of the app\'s own that has more than one path instead of the default 404 page', async () => {
-    const catchAll = expressVersion(appDir) >= 5 ? '*all' : '*' // the two versions of express write a wildcard differently
-    fs.outputFileSync(path.join(appDir, 'mvc/controllers/all.js'), `module.exports = router => { router.route(['/gone', '${catchAll}']).get((req, res) => res.status(404).send('nothing here')) }\n`)
-    fs.outputFileSync(path.join(appDir, 'mvc/controllers/zlast.js'), "module.exports = router => { router.route('/last').get((req, res) => res.send('last')) }\n")
-    await start({ http: { port: 30155 } })
+    writeController('all.js', `router.route(['/gone', '${catchAll}']).get((req, res) => res.status(404).send('nothing here'))`)
+    writeController('zlast.js', "router.route('/last').get((req, res) => res.send('last'))")
+    await start()
 
-    assert.strictEqual((await get('http://localhost:30155/last')).data, 'last', 'the catch-all route should come after the others')
-    for (const url of ['/gone', '/never-was']) assert.strictEqual((await get(`http://localhost:30155${url}`)).data, 'nothing here', url)
+    assert.strictEqual(await get('/last'), 'last', 'the catch-all route should come after the others')
+    for (const path of ['/gone', '/never-was']) assert.strictEqual(await get(path), 'nothing here', path)
   })
 
-  // a controller that throws while loading is a normal thing to hit while developing, and these paths are what turn that into a message worth reading rather than a bare stack trace
+  it('should put every other route ahead of the app\'s catch-all routes, and keep those in order', async () => {
+    for (const name of ['a', 'b', 'c']) writeController(`${name}.js`, `router.get('${catchAll}', (req, res, next) => req.path === '/${name}' || '${name}' === 'c' ? res.send('catch-all ${name}') : next())`)
+    for (const name of ['x', 'y', 'z']) writeController(`${name}.js`, `router.get('/${name}', (req, res) => res.send('page ${name}'))`)
+    await start({ onServerInit: app => app.get('router').get('/late', (req, res) => res.send('page late')) })
+
+    for (const name of ['x', 'y', 'z', 'late']) assert.strictEqual(await get(`/${name}`), `page ${name}`)
+    for (const name of ['a', 'b', 'c']) assert.strictEqual(await get(`/${name}`), `catch-all ${name}`)
+  })
+
+  it('should list the app\'s routes in the routes variable, including ones added late and ones in other routers', async () => {
+    writeController('form.js', "router.route('/form').get((req, res) => res.send('a form')).post((req, res) => res.send('posted'))")
+    const nested = express.Router()
+    await start({ onServerInit: app => app.get('router').use('/folder', nested).put('/late', (req, res) => res.send('late')) })
+    nested.get('/nested', (req, res) => res.send('nested'))
+
+    assert.deepStrictEqual(app.expressApp.get('routes'), [
+      { path: '/form', methods: 'GET, POST' },
+      { path: '/nested', methods: 'GET' },
+      { path: '/late', methods: 'PUT' },
+      { path: catchAll, methods: '_ALL' }
+    ])
+  })
+
+  it('should let an app mounted in it have a routes setting of its own', async () => {
+    const mounted = express()
+    await start({ onServerInit: app => app.use('/mounted', mounted) })
+    mounted.set('routes', 'its own')
+
+    assert.strictEqual(mounted.get('routes'), 'its own')
+    assert.ok(Array.isArray(app.expressApp.get('routes')))
+  })
+
   describe('when controllers cannot be loaded', () => {
     it('should name the 404 controller when it fails to load', async () => {
-      // a 404.js inside the controllers folder replaces roosevelt's own, so a broken one lands in the 404 loading path rather than the general one
       fs.outputFileSync(path.join(appDir, 'mvc/controllers/404.js'), 'throw new Error("this 404 controller is broken")\n')
+      await start()
 
-      let captured = ''
-      captureLogs.start()
-      try {
-        await roosevelt({
-          appDir,
-          makeBuildArtifacts: false,
-          csrfProtection: false,
-          expressSession: false,
-          htmlValidator: { enable: false },
-          frontendReload: { enable: false },
-          http: { enable: false },
-          https: { enable: false },
-          logging: { methods: { http: false, info: false, warn: false } }
-        }).initServer()
-      } finally {
-        captured = captureLogs.stop()
-      }
-
-      assert.ok(captured.includes('failed to load 404 controller file'), `expected the 404 loading error, got: ${JSON.stringify(captured.slice(0, 300))}`)
-      assert.ok(captured.includes('this 404 controller is broken'), 'the underlying error should be shown too')
+      const logs = captureLogs.peek()
+      assert.ok(logs.includes('failed to load 404 controller file'), logs)
+      assert.ok(logs.includes('this 404 controller is broken'), logs)
     })
 
-    it('should report a controllers path it cannot read at all', async () => {
-      // a file where the folder should be makes reading the folder fail, rather than any single controller failing
-      fs.outputFileSync(path.join(appDir, 'mvc/controllers'), 'not a directory\n')
+    it('should report a controllers path that is not a folder', async () => {
+      fs.outputFileSync(path.join(appDir, 'mvc/controllers'), 'not a folder\n')
+      await start()
 
-      let captured = ''
-      captureLogs.start()
-      try {
-        await roosevelt({
-          appDir,
-          makeBuildArtifacts: false,
-          csrfProtection: false,
-          expressSession: false,
-          htmlValidator: { enable: false },
-          frontendReload: { enable: false },
-          http: { enable: false },
-          https: { enable: false },
-          logging: { methods: { http: false, info: false, warn: false } }
-        }).initServer()
-      } finally {
-        captured = captureLogs.stop()
-      }
-
-      assert.ok(captured.includes('could not load controller files from'), `expected the fatal controllers error, got: ${JSON.stringify(captured.slice(0, 300))}`)
+      assert.ok(captureLogs.peek().includes('could not load controller files from'), captureLogs.peek())
     })
 
     it('should keep serving the other controllers when only one of them is broken', async () => {
-      fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
       fs.outputFileSync(path.join(appDir, 'mvc/controllers/broken.js'), 'throw new Error("this controller is broken")\n')
+      writeController('page.js', "router.get('/page', (req, res) => res.send('a page'))")
+      await start()
 
-      let captured = ''
-      let app
-      captureLogs.start()
-      try {
-        const rooseveltApp = roosevelt({
-          appDir,
-          makeBuildArtifacts: false,
-          csrfProtection: false,
-          expressSession: false,
-          htmlValidator: { enable: false },
-          frontendReload: { enable: false },
-          http: { port: 30273 },
-          https: { enable: false },
-          logging: { methods: { http: false, info: false, warn: false } },
-          onServerStart: started => { app = started }
-        })
-        await rooseveltApp.startServer()
-      } finally {
-        captured = captureLogs.stop()
-      }
-      context.app = app
-
-      assert.ok(captured.includes('failed to load controller file'), 'the broken controller should be named')
-
-      const res = await axios.get('http://localhost:30273/HTMLTest')
-      assert.strictEqual(res.status, 200, 'a controller that loaded fine should still be serving')
+      assert.match(captureLogs.peek(), /failed to load controller file: .*broken\.js/)
+      assert.strictEqual(await get('/page'), 'a page')
     })
   })
 })

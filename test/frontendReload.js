@@ -1,16 +1,17 @@
 const { describe, it, after } = require('node:test')
 
+const net = require('net')
 const path = require('path')
 const assert = require('assert')
-const fs = require('fs-extra')
+const { once } = require('events')
+const { setTimeout } = require('timers/promises')
+const fs = require('./util/fs')
 const request = require('supertest')
 const roosevelt = require('../roosevelt')
 
 describe('frontend reload', () => {
   const appDir = path.join(__dirname, 'app/frontendReload')
   const reloadScript = '<script src="/express-browser-reload.js"></script>'
-
-  // common configuration
   const config = {
     appDir,
     logging: {
@@ -31,8 +32,6 @@ describe('frontend reload', () => {
     frontendReload: {
       enable: true
     },
-
-    // html pages for the script to be injected into, which are not the 404 page
     onServerInit: app => {
       const page = (req, res) => res.send(`<!DOCTYPE html><html lang="en"><head><title>page</title></head><body><p>${req.path}</p></body></html>`)
       const router = app.get('router')
@@ -42,7 +41,7 @@ describe('frontend reload', () => {
     }
   }
 
-  // configure and start roosevelt, then run the test against it, stopping it afterwards however the test went
+  // starts an app, runs a test on it, and stops it
   async function withRoosevelt (config, test) {
     const app = roosevelt({
       http: { port: 30109 },
@@ -57,12 +56,11 @@ describe('frontend reload', () => {
   }
 
   after(async () => {
-    await fs.remove(config.appDir)
+    fs.removeSync(config.appDir)
   })
 
   it('should start reload http server in dev mode', async () => {
     await withRoosevelt(config, async app => {
-      // check that reload js is being served
       const res = await request(app).get('/express-browser-reload.js')
       assert.strictEqual(res.status, 200)
     })
@@ -70,7 +68,6 @@ describe('frontend reload', () => {
 
   it('should auto inject reload script into rendered html', async () => {
     await withRoosevelt(config, async app => {
-      // check that reload script is injected into response bodies
       const res = await request(app).get('/included')
       assert.strictEqual(res.status, 200)
       assert.ok(res.text.includes(reloadScript))
@@ -79,7 +76,6 @@ describe('frontend reload', () => {
 
   it('should not start reload in prod mode', async () => {
     await withRoosevelt({ ...config, mode: 'production' }, async app => {
-      // check that reload js is not being served
       const res = await request(app).get('/express-browser-reload.js')
       assert.strictEqual(res.status, 404)
     })
@@ -137,11 +133,32 @@ describe('frontend reload', () => {
       const script = await request(app).get('/prefix/express-browser-reload.js')
       assert.strictEqual(script.status, 200, 'the script should be served where the page asks for it')
 
-      // the exceptions are matched against the path the browser asked for, prefix and all, even though the page is sent from the router mounted at the prefix
       const excluded = await request(app).get('/prefix/HTMLTest2')
       assert.strictEqual(excluded.status, 200)
       assert.ok(!excluded.text.includes('express-browser-reload.js'))
     })
+  })
+
+  it('should answer the reload websocket once after the server is stopped and started again', async () => {
+    const app = roosevelt({ ...config, http: { port: 30109 } })
+    await app.startServer()
+    const listeners = app.expressApp.get('httpServer').listenerCount('close')
+    await app.stopServer({ persistProcess: true })
+    await app.startServer()
+    try {
+      const socket = net.connect(30109, '127.0.0.1')
+      socket.write('GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
+      let answer = ''
+      socket.on('data', chunk => { answer += chunk })
+      await once(socket, 'data')
+      await setTimeout(100) // for a second answer to arrive in
+      socket.destroy()
+
+      assert.strictEqual(answer.match(/101 Switching Protocols/g).length, 1)
+      assert.strictEqual(app.expressApp.get('httpServer').listenerCount('close'), listeners)
+    } finally {
+      await app.stopServer({ persistProcess: true })
+    }
   })
 
   it('should not start reload when disabled', async () => {
@@ -151,7 +168,6 @@ describe('frontend reload', () => {
         enable: false
       }
     }, async app => {
-      // check that reload js is not being served
       const res = await request(app).get('/express-browser-reload.js')
       assert.strictEqual(res.status, 404)
     })

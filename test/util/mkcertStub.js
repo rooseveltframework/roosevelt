@@ -1,10 +1,8 @@
 #!/usr/bin/env node
-// stands in for the mkcert binary so the suite can cover roosevelt's use of it on a machine that does not have it installed
+// stands in for mkcert on machines that do not have it. it prints the folder of its authority when given -CAROOT, and makes certificates signed by that authority, but does not change any trust store
 //
-// it copies the two behaviors roosevelt relies on: printing the authority's directory when asked for -CAROOT, and writing a certificate and key signed by an authority whose name contains "mkcert"
-//
-// it is not mkcert: it does nothing with any trust store, which is the part of mkcert roosevelt cannot test for itself
-const fs = require('fs-extra')
+// tests copy this file into another folder, so it only loads modules that can be found from there
+const fs = require('fs')
 const path = require('path')
 const selfsigned = require('selfsigned')
 
@@ -20,14 +18,15 @@ if (args[0] === '-CAROOT') {
   const caCertFile = path.join(caRoot, 'rootCA.pem')
   const caKeyFile = path.join(caRoot, 'rootCA-key.pem')
 
-  if (!fs.pathExistsSync(caCertFile)) {
+  if (!fs.existsSync(caCertFile)) {
     const ca = await selfsigned.generate([{ name: 'commonName', value: 'mkcert development CA' }], {
       keySize: 2048,
       algorithm: 'sha256',
       extensions: [{ name: 'basicConstraints', cA: true }, { name: 'keyUsage', keyCertSign: true }]
     })
-    fs.outputFileSync(caCertFile, ca.cert)
-    fs.outputFileSync(caKeyFile, ca.private)
+    fs.mkdirSync(caRoot, { recursive: true })
+    fs.writeFileSync(caCertFile, ca.cert)
+    fs.writeFileSync(caKeyFile, ca.private)
   }
 
   const certFile = args[args.indexOf('-cert-file') + 1]
@@ -45,6 +44,6 @@ if (args[0] === '-CAROOT') {
     ]
   })
 
-  fs.outputFileSync(certFile, leaf.cert)
-  fs.outputFileSync(keyFile, leaf.private)
+  fs.writeFileSync(certFile, leaf.cert)
+  fs.writeFileSync(keyFile, leaf.private)
 })()

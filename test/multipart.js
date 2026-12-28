@@ -1,7 +1,7 @@
-const { describe, it, before, after, afterEach } = require('node:test')
+const { describe, it, before, after, beforeEach } = require('node:test')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const http = require('http')
 const net = require('net')
 const path = require('path')
@@ -11,14 +11,10 @@ const request = require('supertest')
 const captureLogs = require('./util/captureLogs')
 const roosevelt = require('../roosevelt')
 
-/**
- * Wait until a directory is empty, failing if it is not by the deadline
- * @param {string} dir - directory to check
- * @param {number} timeout - how long to wait, in milliseconds
- */
-async function waitUntilEmpty (dir, timeout = 5000) {
-  const deadline = Date.now() + timeout
-  while (fs.readdirSync(dir).length > 0) {
+// waits up to five seconds for a folder to be empty
+async function waitUntilEmpty (dir) {
+  const deadline = Date.now() + 5000
+  while (fs.readdirSync(dir).length) {
     if (Date.now() > deadline) assert.fail(`${dir} still holds ${fs.readdirSync(dir).join(', ')}`)
     await setTimeout(50)
   }
@@ -31,13 +27,7 @@ describe('multipart/formidable', () => {
   const completeDir = path.join(appDir, 'complete')
 
   before(async () => {
-    // generate tmp dir for file uploads
     fs.ensureDirSync(tmpDir)
-
-    // generate dir for completed file uploads
-    fs.ensureDirSync(completeDir)
-
-    // spin up the roosevelt app
     const rooseveltApp = roosevelt({
       appDir,
       makeBuildArtifacts: true,
@@ -55,7 +45,6 @@ describe('multipart/formidable', () => {
       frontendReload: {
         enable: false
       },
-      // set some stingy limitations to easily test the config takes effect
       formidable: {
         uploadDir: tmpDir,
         multiples: false,
@@ -65,36 +54,17 @@ describe('multipart/formidable', () => {
         const router = app.get('router')
 
         router.route('/multipart').post((req, res) => {
-          const files = req.files
-
-          // move files to 'complete' directory
-          for (const fileArray of Object.values(files)) {
-            for (const file of fileArray) {
-              const filePath = file.filepath
-              const originalFilename = file.originalFilename
-              const destPath = path.join(completeDir, originalFilename)
-
-              if (typeof filePath === 'string') {
-                try {
-                  fs.moveSync(filePath, destPath)
-                } catch (error) {
-                  console.error(`Error moving file: ${error}`)
-                }
-              }
-            }
-          }
-
-          // send a response
-          res.status(200).send('done')
+          for (const { filepath, originalFilename } of Object.values(req.files).flat()) fs.renameSync(filepath, path.join(completeDir, originalFilename))
+          res.send('done')
         })
 
-        // a route that says what it was sent
+        // responds with what it was sent
         router.route('/describe').post((req, res) => {
           const files = Object.entries(req.files).map(([name, uploads]) => [name, uploads.map(file => ({ name: file.originalFilename, size: file.size }))])
           res.json({ fields: req.body, files: Object.fromEntries(files) })
         })
 
-        // a route that leaves its uploads where formidable put them, so that only roosevelt's own cleanup can remove them
+        // leaves its uploads where they are
         router.route('/leaveUploads').post((req, res) => {
           const uploaded = Object.values(req.files).flat().map(file => file.filepath)
           res.json({ uploaded, existed: uploaded.map(filePath => fs.existsSync(filePath)) })
@@ -103,34 +73,27 @@ describe('multipart/formidable', () => {
     })
 
     await rooseveltApp.startServer()
-
-    // bind app to test context
     context.app = rooseveltApp.expressApp
     context.instance = rooseveltApp
   })
 
-  afterEach(() => {
-    // wipe out contents of 'complete' directory
+  beforeEach(() => {
     fs.rmSync(completeDir, { recursive: true, force: true })
+    fs.ensureDirSync(completeDir)
   })
 
   after(async () => {
-    // stop the server, then wipe out the app directory
     await context.instance.stopServer({ persistProcess: true })
     fs.rmSync(appDir, { recursive: true, force: true })
   })
 
   it('should handle an attached file in a post', async () => {
-    // generate a simple text buffer to post
     const testFile = Buffer.from('This is a cool test file')
-
-    // send a post request with a single file attached
     await request(context.app)
       .post('/multipart')
       .attach('test', testFile, { filename: 'test.txt' })
       .expect(200)
 
-    // check the test file on the other side
     const text = fs.readFileSync(path.join(completeDir, 'test.txt'))
     assert.strictEqual(text.toString(), 'This is a cool test file')
   })
@@ -142,7 +105,6 @@ describe('multipart/formidable', () => {
       .attach('test2', Buffer.from('This is another cool test file'), { filename: 'test2.txt' })
       .expect(200)
 
-    // the uploads were in tmp while the route ran, so emptying it below is down to roosevelt's cleanup
     assert.strictEqual(res.body.uploaded.length, 2)
     assert.deepStrictEqual(res.body.existed, [true, true])
     for (const filePath of res.body.uploaded) assert.strictEqual(path.dirname(filePath), tmpDir)
@@ -151,7 +113,7 @@ describe('multipart/formidable', () => {
   })
 
   it('should handle a multipart content type written in capitals', async () => {
-    // the form is written out by hand, since supertest would otherwise set its own lowercase content type
+    // supertest would write the content type in lowercase if it made the form
     const body = '--rooseveltTestBoundary\r\nContent-Disposition: form-data; name="test"; filename="test.txt"\r\nContent-Type: text/plain\r\n\r\nThis is a cool test file\r\n--rooseveltTestBoundary--\r\n'
     const res = await request(context.app)
       .post('/leaveUploads')
@@ -164,18 +126,14 @@ describe('multipart/formidable', () => {
   })
 
   it('should handle multiple attached files in a single post', async () => {
-    // generate a simple text buffer to post
     const testFile = Buffer.from('This is a cool test file')
     const anotherTestFile = Buffer.from('This is another cool test file')
-
-    // send a post request with multiple files attached
     await request(context.app)
       .post('/multipart')
       .attach('test1', testFile, { filename: 'test1.txt' })
       .attach('test2', anotherTestFile, { filename: 'test2.txt' })
       .expect(200)
 
-    // check the test files on the other side
     const text1 = fs.readFileSync(path.join(completeDir, 'test1.txt'))
     const text2 = fs.readFileSync(path.join(completeDir, 'test2.txt'))
     assert.strictEqual(text1.toString(), 'This is a cool test file')
@@ -183,7 +141,6 @@ describe('multipart/formidable', () => {
   })
 
   it('should fail post when fields sent are over configured limit', async () => {
-    // send a post with a bunch of fields
     await request(context.app)
       .post('/multipart')
       .field('field', 1)
@@ -192,7 +149,7 @@ describe('multipart/formidable', () => {
       .expect(413)
   })
 
-  // a form with a file input in it, written out by hand the way a browser sends one, since supertest has no way to send an input that was left blank
+  // sends a form with a text field and a file input. supertest cannot send a file input that was left blank
   function sendForm (app, files) {
     const boundary = 'rooseveltTestBoundary'
     const parts = [
@@ -221,7 +178,7 @@ describe('multipart/formidable', () => {
   })
 
   describe('with formidable options of the app\'s own', () => {
-    // an app with the /describe route, that is never listened to, since supertest does that itself
+    // makes an app with the /describe route
     async function appWith (formidable) {
       const app = roosevelt({
         appDir,
@@ -239,12 +196,11 @@ describe('multipart/formidable', () => {
           })
         }
       })
-      captureLogs.start() // everything from here on is checked by the test, or is a notice printed at startup
+      captureLogs.start()
       await app.initServer()
       return app.expressApp
     }
 
-    // turning allowEmptyFiles on used to be the only way to take a form with a blank file input in it, so an app that did expects to be given one
     it('should still hand over an input that was left blank to an app that turned on allowEmptyFiles itself', async () => {
       const res = await sendForm(await appWith({ allowEmptyFiles: true, minFileSize: 0 }), [blank])
 
@@ -279,11 +235,11 @@ describe('multipart/formidable', () => {
       await waitUntilEmpty(tmpDir)
     })
 
-    // a browser does not look at the response until all of what it is sending has been taken, and formidable stops taking it partway through some files, depending on what is in them
+    // a browser only reads the response once everything it is sending was taken
     it('should take the rest of an upload that is too big, so that the browser gets to see the response', async () => {
       const server = http.createServer(await appWith({ maxFileSize: 100000 })).listen(0)
       await once(server, 'listening')
-      const file = Buffer.alloc(50000000, 'x\r\n--roosevelt\r\n') // lines that start out like the boundary between the parts of the form are what makes it stop
+      const file = Buffer.alloc(50000000, 'x\r\n--roosevelt\r\n') // formidable stops reading at lines that start like the boundary of the form
       const start = Buffer.from('--rooseveltTestBoundary\r\nContent-Disposition: form-data; name="upload"; filename="big.txt"\r\nContent-Type: text/plain\r\n\r\n')
       const end = Buffer.from('\r\n--rooseveltTestBoundary--\r\n')
       const socket = net.connect(server.address().port, '127.0.0.1')

@@ -1,19 +1,15 @@
 const { describe, it, before, after } = require('node:test')
 
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const request = require('supertest')
 const roosevelt = require('../roosevelt')
 
 describe('body-parser', () => {
-  // build artifacts are written here rather than to the test directory itself, since roosevelt otherwise defaults appDir to the directory of the requiring module
   const appDir = path.join(__dirname, 'app/bodyParser')
-
-  // global vars the tests will need
   const context = {}
 
   before(async () => {
-    // spin up the roosevelt app
     const rooseveltApp = roosevelt({
       appDir,
       makeBuildArtifacts: false,
@@ -33,7 +29,6 @@ describe('body-parser', () => {
       frontendReload: {
         enable: false
       },
-      // set some stingy limitations to easily test the config takes effect
       bodyParser: {
         urlEncoded: {
           extended: true,
@@ -44,7 +39,6 @@ describe('body-parser', () => {
         }
       },
       onServerInit: app => {
-        // open up simple post route
         app.get('router').route('/bodyParser').post((req, res) => {
           res.json(req.body)
         })
@@ -52,14 +46,11 @@ describe('body-parser', () => {
     })
 
     await rooseveltApp.startServer()
-
-    // bind app to test context
     context.app = rooseveltApp.expressApp
     context.instance = rooseveltApp
   })
 
   after(async () => {
-    // stop the server, then wipe out the app directory
     await context.instance.stopServer({ persistProcess: true })
     fs.rmSync(appDir, { recursive: true, force: true })
   })
@@ -73,7 +64,6 @@ describe('body-parser', () => {
   })
 
   it('should respond with 413 error when too many urlencoded fields are sent', async () => {
-    // send a post with more urlencoded fields than the parameter limit of 1
     await request(context.app)
       .post('/bodyParser')
       .type('form')
@@ -83,7 +73,7 @@ describe('body-parser', () => {
   })
 
   it('should parse a json body within the configured size limit', async () => {
-    // {"a":"b"} is 9 bytes, inside the limit of 10
+    // {"a":"b"} is 9 bytes
     await request(context.app)
       .post('/bodyParser')
       .send({ a: 'b' })
@@ -91,7 +81,6 @@ describe('body-parser', () => {
   })
 
   it('should respond with 413 error when a json body is over the configured size limit', async () => {
-    // a body well over the limit of 10 bytes
     await request(context.app)
       .post('/bodyParser')
       .send({ test1: 'adam', test2: 'bob', test3: 'calvin', test4: 'daniel', test5: 'evan' })

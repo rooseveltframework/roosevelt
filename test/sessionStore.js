@@ -4,38 +4,30 @@ const assert = require('assert')
 const http = require('http')
 const path = require('path')
 const { promisify } = require('util')
+const captureLogs = require('./util/captureLogs')
 const closeSessionStores = require('./util/closeSessionStores')
 const fakeDatabase = require('./util/fakeDatabase')
-const fs = require('fs-extra')
-const Sqlite = require('better-sqlite3')
+const fs = require('./util/fs')
 const session = require('express-session')
 const request = require('supertest')
 const roosevelt = require('../roosevelt')
 const sessionStore = require('../lib/sessionStore')
+const Database = require('better-sqlite3')
 const SqliteStore = sessionStore(session, 'sqlite')
 
 describe('sqlite session store', () => {
   const appDir = path.join(__dirname, 'app/sessionStore')
-
-  // windows will not release the folder while an app still holds one of these sqlite files open
   const startedApps = []
   let client
   let store
 
-  // promisified wrappers, since the store speaks the callback based express-session api
-  const set = (sid, sess) => new Promise((resolve, reject) => store.set(sid, sess, err => err ? reject(err) : resolve()))
-  const get = sid => new Promise((resolve, reject) => store.get(sid, (err, sess) => err ? reject(err) : resolve(sess)))
-  const destroy = sid => new Promise((resolve, reject) => store.destroy(sid, err => err ? reject(err) : resolve()))
-  const length = () => new Promise((resolve, reject) => store.length((err, count) => err ? reject(err) : resolve(count)))
-  const clear = () => new Promise((resolve, reject) => store.clear(err => err ? reject(err) : resolve()))
-  const touch = (sid, sess) => new Promise((resolve, reject) => store.touch(sid, sess, err => err ? reject(err) : resolve()))
-  const all = () => new Promise((resolve, reject) => store.all((err, sessions) => err ? reject(err) : resolve(sessions)))
+  // the store's methods, which take a callback, as functions that return a promise
+  const [set, get, destroy, length, clear, touch, all] = ['set', 'get', 'destroy', 'length', 'clear', 'touch', 'all'].map(method => (...args) => promisify(store[method].bind(store))(...args))
 
-  // a session that expires well in the future
   const liveSession = () => ({ cookie: { maxAge: 60000 }, user: 'someone' })
 
   beforeEach(() => {
-    client = new Sqlite(':memory:')
+    client = new Database(':memory:')
     store = new SqliteStore({ client, expired: { clear: false } })
   })
 
@@ -97,7 +89,6 @@ describe('sqlite session store', () => {
     await set('a', liveSession())
     await set('b', { cookie: { maxAge: 60000 }, user: 'another' })
 
-    // all returns the raw rows, so each session is still a json string in the sess column
     const rows = await all()
     assert.strictEqual(rows.length, 2)
     const users = rows.map(row => JSON.parse(row.sess).user)
@@ -106,11 +97,9 @@ describe('sqlite session store', () => {
   })
 
   it('should extend the expiry of a session when touched', async () => {
-    // the session has to have a comfortable amount of life left in it: touch will only update a session it can see is unexpired, and it asks sqlite that question in whole seconds, so a session expiring inside the current second reads as already gone
     await set('abc', liveSession())
     const before = client.prepare('SELECT expire FROM sessions WHERE sid = ?').get('abc').expire
 
-    // touch reads cookie.expires rather than cookie.maxAge, which is what express-session's own cookie object hands it
     const extended = new Date(Date.now() + 600000).toISOString()
     await touch('abc', { cookie: { expires: extended } })
     const after = client.prepare('SELECT expire FROM sessions WHERE sid = ?').get('abc').expire
@@ -122,14 +111,13 @@ describe('sqlite session store', () => {
   it('should give a touched session a day to live when it carries no cookie expiry', async () => {
     await set('abc', liveSession())
 
-    await touch('abc', { cookie: { maxAge: 600000 } }) // maxAge alone, which touch does not read
+    await touch('abc', { cookie: { maxAge: 600000 } }) // touch only uses cookie.expires
     const after = new Date(client.prepare('SELECT expire FROM sessions WHERE sid = ?').get('abc').expire).getTime()
 
     assert.ok(Math.abs(after - (Date.now() + 86400000)) < 60000, `expected roughly a day out, got ${new Date(after).toISOString()}`)
   })
 
   it('should not retrieve a session that has expired', async () => {
-    // maxAge of zero puts the expiry in the past
     await set('expired', { cookie: { maxAge: -1000 }, user: 'ghost' })
 
     assert.strictEqual(await get('expired'), null)
@@ -146,10 +134,10 @@ describe('sqlite session store', () => {
   })
 
   it('should start an interval to clear expired sessions when configured to', () => {
-    const intervalClient = new Sqlite(':memory:')
+    const intervalClient = new Database(':memory:')
     const intervalStore = new SqliteStore({
       client: intervalClient,
-      expired: { clear: true, intervalMs: 60000, unrefInterval: true }
+      expired: { clear: true, intervalMs: 60000 }
     })
 
     try {
@@ -246,19 +234,15 @@ describe('sqlite session store', () => {
     }
   })
 
-  // every method wraps its database work in a try/catch and hands the error to its callback
-  //
-  // nothing tested those branches, so a store that could not reach its database would have failed silently
   describe('when the database cannot be reached', () => {
     let broken
 
     beforeEach(() => {
-      // the store is built against a working database and then loses it, which is how this fails in practice: the file is removed or the connection is closed while the app is running
-      broken = new SqliteStore({ client: new Sqlite(':memory:'), expired: { clear: false } })
+      broken = new SqliteStore({ client: new Database(':memory:'), expired: { clear: false } })
       broken.client = { prepare: () => { throw new Error('database is gone') } }
     })
 
-    // a store that swallowed an error would never call back at all, so waiting forever is treated as a failure rather than left to time out the whole run
+    // returns the error a method gives its callback, which has to be called within half a second
     const callbackError = method => new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('the store never called back, so the error was swallowed')), 500)
       method(err => { clearTimeout(timer); resolve(err) })
@@ -308,14 +292,14 @@ describe('sqlite session store', () => {
   })
 
   describe('inactivity based expiry', () => {
-    // a session whose cookie is valid for years, which is roosevelt's default posture
+    // a session whose cookie is valid for years, as it is by default
     const longLivedSession = () => ({ cookie: { maxAge: 347126472000 }, user: 'someone' })
 
-    // reaches into the row to backdate when the session was last used
+    // changes when a session was last used
     const backdate = (sid, msAgo) => client.prepare('UPDATE sessions SET lastAccessed = ? WHERE sid = ?').run(Date.now() - msAgo, sid)
 
     it('should default maxInactivity to roughly three months', () => {
-      const defaultStore = new SqliteStore({ client: new Sqlite(':memory:'), expired: { clear: false } })
+      const defaultStore = new SqliteStore({ client: new Database(':memory:'), expired: { clear: false } })
 
       assert.strictEqual(defaultStore.maxInactivity, 7889238000)
     })
@@ -371,7 +355,7 @@ describe('sqlite session store', () => {
     it('should not sweep sessions whose cookie is still valid when maxInactivity is generous', async () => {
       store = new SqliteStore({ client, maxInactivity: 7889238000, expired: { clear: false } })
       await set('normal', longLivedSession())
-      backdate('normal', 86400000) // idle for a day, well inside three months
+      backdate('normal', 86400000) // idle for a day
 
       store.clearExpiredSessions()
 
@@ -379,8 +363,7 @@ describe('sqlite session store', () => {
     })
 
     it('should add the lastAccessed column to a session file created before this feature existed', async () => {
-      // build a table with the old schema, holding a session from the previous version
-      const legacy = new Sqlite(':memory:')
+      const legacy = new Database(':memory:')
       legacy.exec('CREATE TABLE IF NOT EXISTS sessions (sid TEXT NOT NULL PRIMARY KEY, sess JSON NOT NULL, expire TEXT NOT NULL)')
       legacy.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run('old', JSON.stringify(longLivedSession()), new Date(Date.now() + 347126472000).toISOString())
 
@@ -389,7 +372,6 @@ describe('sqlite session store', () => {
       const columns = legacy.prepare('PRAGMA table_info(sessions)').all().map(column => column.name)
       assert.ok(columns.includes('lastAccessed'), 'the column should have been added')
 
-      // and the pre-existing session should survive rather than being swept as infinitely stale
       migrated.clearExpiredSessions()
       const row = legacy.prepare('SELECT sid FROM sessions WHERE sid = ?').get('old')
       assert.ok(row, 'an existing session should not be wiped out by the upgrade')
@@ -397,8 +379,7 @@ describe('sqlite session store', () => {
     })
 
     it('should keep the sessions in a session file made by the previous version of the store', async () => {
-      // the table as the store made it before it shared its code with the database stores, holding sessions written the way it wrote them
-      const previous = new Sqlite(':memory:')
+      const previous = new Database(':memory:')
       previous.exec('CREATE TABLE IF NOT EXISTS sessions (sid TEXT NOT NULL PRIMARY KEY, sess JSON NOT NULL, expire TEXT NOT NULL, lastAccessed INTEGER)')
       const insert = previous.prepare('INSERT OR REPLACE INTO sessions VALUES (@sid, @sess, @expire, @lastAccessed)')
       insert.run({ sid: 'kept', sess: JSON.stringify(longLivedSession()), expire: new Date(Date.now() + 60000).toISOString(), lastAccessed: Date.now() })
@@ -441,7 +422,7 @@ describe('sqlite session store', () => {
   })
 
   describe('session cookie after a session is swept', () => {
-    // an app with a session a user can log into, and an inactivity window short enough to trigger by hand
+    // starts an app that has a page which starts a session, and one that shows what is in it
     async function startApp (expressSession = true) {
       fs.ensureDirSync(appDir)
       const app = roosevelt({
@@ -470,10 +451,9 @@ describe('sqlite session store', () => {
       const login = await request(expressApp).get('/login')
       const cookie = login.headers['set-cookie']
 
-      // the session works before the sweep
       assert.strictEqual((await request(expressApp).get('/me').set('Cookie', cookie)).text, 'someone')
 
-      // age the session past its inactivity window and sweep it
+      // sweep the session
       const sessionStore = expressApp.get('expressSessionStore')
       sessionStore.client.prepare('UPDATE sessions SET lastAccessed = ?').run(Date.now() - 999999)
       sessionStore.clearExpiredSessions()
@@ -494,7 +474,7 @@ describe('sqlite session store', () => {
       assert.strictEqual(/connect\.sid=;/.test(String(response.headers['set-cookie'] || '')), false, 'a live session should keep its cookie')
     })
 
-    // an app can make its own ids, such as ones that say which server a session is on, and the cookie has its signature after a dot as well
+    // the cookie also has a dot before its signature
     it('should not clear the cookie of a session whose id has a dot in it', async () => {
       let made = 0
       const expressApp = await startApp({ secret: 'a secret', resave: false, saveUninitialized: false, genid: () => `server.1.${++made}` })
@@ -505,12 +485,21 @@ describe('sqlite session store', () => {
       assert.strictEqual(response.text, 'someone')
       assert.strictEqual(response.headers['set-cookie'], undefined, 'a live session should keep its cookie')
 
-      // while one that was swept is still cleared
+      // one that was swept is still cleared
       const sessionStore = expressApp.get('expressSessionStore')
       sessionStore.client.prepare('UPDATE sessions SET lastAccessed = ?').run(Date.now() - 999999)
       sessionStore.clearExpiredSessions()
       const after = await request(expressApp).get('/me').set('Cookie', cookie)
       assert.ok(/connect\.sid=;/.test(String(after.headers['set-cookie'] || '')), `expected the stale cookie to be cleared, got: ${after.headers['set-cookie']}`)
+    })
+
+    it('should clear the stale cookie with the same options it was set with', async () => {
+      const expressApp = await startApp({ secret: 'a secret', resave: false, saveUninitialized: false, name: 'visitor', cookie: { domain: 'example.com', path: '/me', sameSite: 'lax' } })
+
+      const response = await request(expressApp).get('/me').set('Cookie', 'visitor=s%3Aswept.signature')
+      const [cleared] = response.headers['set-cookie']
+      assert.match(cleared, /^visitor=;/)
+      for (const option of ['Domain=example.com', 'Path=/me', 'SameSite=Lax', 'HttpOnly']) assert.ok(cleared.includes(option), `expected ${option}, got: ${cleared}`)
     })
 
     it('should not try to clear anything when no session cookie was presented', async () => {
@@ -522,7 +511,7 @@ describe('sqlite session store', () => {
     })
 
     it('should not mark the clearing cookie https only over plain http when the session cookie is secure: \'auto\'', async () => {
-      // a browser ignores a cookie marked https only that arrives over plain http, so the stale cookie would never be cleared
+      // browsers ignore an https only cookie that arrives over http
       const expressApp = await startApp()
       const login = await request(expressApp).get('/login')
       const cookie = login.headers['set-cookie']
@@ -570,17 +559,16 @@ describe('sqlite session store', () => {
       assert.notStrictEqual(require('cookie-signature').unsign(value.slice(2), 'the app\'s own secret'), false, 'the cookie should be signed with the app\'s own secret')
     })
 
-    // an app can be running from somewhere it is not allowed to write to
     it('should not generate a secret for an app that has its own, or need to be able to write one', async () => {
       const secretFile = path.join(appDir, 'secrets/sessionSecret.json')
       fs.removeSync(path.join(appDir, 'secrets'))
       await startApp({ secret: 'the app\'s own secret' })
-      assert.strictEqual(fs.pathExistsSync(secretFile), false)
+      assert.strictEqual(fs.existsSync(secretFile), false)
 
       await startApp({})
       assert.ok(fs.readJsonSync(secretFile).secret, 'an app whose own config has no secret should still be given one')
 
-      // a file where the folder would go is something that cannot be written into on any platform
+      // nothing can be written to the secrets folder while there is a file in its place
       fs.removeSync(path.join(appDir, 'secrets'))
       fs.outputFileSync(path.join(appDir, 'secrets'), 'not a folder')
       try {
@@ -603,7 +591,7 @@ describe('sqlite session store', () => {
   })
 })
 
-// each database, with each driver it is queried with, which hand their results back differently
+// each database, with each driver that can be used for it
 for (const [dialect, driver] of [['postgres', 'pg'], ['mysql', 'mysql2'], ['mysql', 'mariadb']]) {
   describe(`${dialect} session store, with ${driver}`, () => {
     const Store = sessionStore(session, dialect)
@@ -618,7 +606,7 @@ for (const [dialect, driver] of [['postgres', 'pg'], ['mysql', 'mysql2'], ['mysq
       const sessions = store(db)
       await sessions.set('a', { cookie: { maxAge: 60000 }, email: 'a@example.com' })
       await sessions.set('b', { cookie: { maxAge: 60000 }, email: 'b@example.com' })
-      await sessions.set('b', { cookie: { maxAge: 60000 }, email: 'b2@example.com' }) // replacing the one already there
+      await sessions.set('b', { cookie: { maxAge: 60000 }, email: 'b2@example.com' }) // replaces the one before
       assert.deepStrictEqual(await sessions.get('a'), { cookie: { maxAge: 60000 }, email: 'a@example.com' })
       assert.deepStrictEqual(await sessions.get('b'), { cookie: { maxAge: 60000 }, email: 'b2@example.com' })
       assert.strictEqual(await sessions.get('nope'), null)
@@ -706,7 +694,7 @@ describe('database session store presets', () => {
     }
   }
 
-  // two visits to a page that counts them in the session, the second with the cookie the first was given
+  // visits a page that counts the visits in a session twice, and returns what it said both times
   async function visitTwice () {
     const get = cookie => new Promise((resolve, reject) => http.get({ host: 'localhost', port, path: '/count', agent: false, headers: cookie ? { cookie } : {} }, response => {
       let body = ''
@@ -734,7 +722,7 @@ describe('database session store presets', () => {
       }))
       await context.app.startServer()
       assert.strictEqual(context.app.expressApp.get('expressSessionStore').constructor.name, name)
-      assert.deepStrictEqual(await visitTwice(), ['1', '2']) // the session was kept, in the database
+      assert.deepStrictEqual(await visitTwice(), ['1', '2'])
       assert.strictEqual(db.sessions.size, 1)
     })
   }
@@ -751,5 +739,15 @@ describe('database session store presets', () => {
   it('refuses without a database to keep sessions in', async () => {
     fs.ensureDirSync(appDir)
     await assert.rejects(roosevelt(config({ expressSessionStore: { preset: 'postgres' } })).initServer(), /needs a database/)
+  })
+
+  it('logs an error when there is no preset by the given name', async () => {
+    fs.ensureDirSync(appDir)
+    captureLogs.start()
+    await roosevelt(config({ logging: { methods: { info: false } }, expressSessionStore: { preset: 'postgresql' } })).initServer()
+
+    const captured = captureLogs.stop()
+    assert.match(captured, /There is no "postgresql" session store preset/)
+    assert.match(captured, /Did you mean: postgres\?/)
   })
 })

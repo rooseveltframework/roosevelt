@@ -1,6 +1,4 @@
-// concise helper frontend for writing a roosevelt.config.js file
-//
-// allows require('roosevelt/config') syntax in apps
+// what an app gets from require('roosevelt/config') in its roosevelt.config.js file
 module.exports = {
   ref: require('./lib/tools/configRef')
 }

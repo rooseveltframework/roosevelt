@@ -1,944 +1,377 @@
-const { describe, it, before, after, afterEach } = require('node:test')
-const rooseveltConfig = require('../config')
-/* eslint no-template-curly-in-string: 0 */
+const { describe, it, before, beforeEach, after, afterEach } = require('node:test')
 
 const assert = require('assert')
-const fs = require('fs-extra')
 const path = require('path')
+const { ref } = require('../config')
+const captureLogs = require('./util/captureLogs')
+const fs = require('./util/fs')
+const roosevelt = require('../roosevelt')
 const sampleConfig = require('./util/sampleConfig.json')
-
-// every app here is given a directory of its own under test/app, since an app given none defaults to the directory of whatever first required roosevelt, which is test/ itself
-const appDir = path.join(__dirname, 'app/sourceParams')
-
-const config = {
-  appDir,
-  logging: {
-    methods: {
-      http: false,
-      info: false,
-      warn: false,
-      verbose: false
-    }
-  },
-  csrfProtection: false,
-  expressSession: false
-}
-
-// the sample config predates the https.caPath param and the rename of htmlValidator.exceptions.requestHeader to header, so the expected values are brought up to date here
-//
-// requestHeader is left in the sample on purpose, which also covers an old config still being honored under the new name
-function expectedFromSample () {
-  const expected = structuredClone(sampleConfig)
-  expected.https.caPath = null
-  expected.logging.methods.error = true // the sample leaves this one out, and roosevelt fills in the default of anything an object param leaves out
-  const { requestHeader, ...exceptions } = expected.htmlValidator.exceptions
-  expected.htmlValidator.exceptions = { header: requestHeader, ...exceptions }
-  return expected
-}
+const sourceParams = require('../lib/sourceParams')
 
 describe('sourceParams', () => {
+  const appDir = path.join(__dirname, 'app/sourceParams')
+  const config = {
+    appDir,
+    logging: { methods: { http: false, info: false, warn: false, verbose: false } },
+    csrfProtection: false,
+    expressSession: false
+  }
+
+  // makes an app and returns its params
+  const paramsOf = (options, schema) => roosevelt({ ...config, ...options }, schema).expressApp.get('params')
+
+  const realArgv = process.argv
+  const envVars = ['PORT', 'NODE_PORT', 'HTTP_PORT', 'HTTPS_PORT', 'MY_APP_PORT', 'DISABLE_HTTPS', 'SWAP_HTTPS_TO_HTTP', 'QUIETER_STARTUP', 'MAKE_BUILD_ARTIFACTS']
+  let realEnv
+
+  before(() => {
+    realEnv = Object.fromEntries(envVars.map(name => [name, process.env[name]]))
+  })
+
+  beforeEach(() => {
+    process.argv = [...realArgv]
+    for (const name of envVars) delete process.env[name]
+  })
+
+  afterEach(() => {
+    process.argv = realArgv
+    for (const name of envVars) {
+      if (realEnv[name] === undefined) delete process.env[name]
+      else process.env[name] = realEnv[name]
+    }
+  })
+
   after(() => {
     fs.rmSync(appDir, { recursive: true, force: true })
   })
 
   describe('config objects', () => {
-    // blocklist certain params from auto checking
-    const blocklist = [
-      'appDir',
-      'cssCompiler',
-      'preprocessedViewsPath',
-      'preprocessedStaticsPath',
-      'minifyHtmlAttributes',
-      'onClientViewsProcess',
-      'onServerInit',
-      'onBeforeMiddleware',
-      'onBeforeControllers',
-      'onBeforeStatics',
-      'onStaticsRebuilt',
-      'onServerStart',
-      'onAppExit',
-      'routePrefix',
-      'unversionedPublic',
-      'pkg'
-    ]
-
-    afterEach(async () => {
-      // wipe out the test app directory
-      //
-      // only this file's own directory is removed, because every test file keeps its app under test/app and removing the whole folder would delete the apps the other files are using
-      fs.rmSync(path.join(__dirname, 'app/sourceParams'), { recursive: true, force: true })
-    })
-
     describe('supplying part of an object param', () => {
-      function params (options) {
-        return require('../roosevelt')({ appDir: path.join(__dirname, 'app/sourceParams'), ...config, ...options }).expressApp.get('params')
-      }
+      it('should keep the defaults of the rest of the object', () => {
+        const { methods } = paramsOf({ logging: { methods: { info: false } } }).logging
 
-      it('should keep the rest of that param defaults', () => {
-        // roosevelt reads logging.methods.http directly to decide whether to log requests, so losing it here switched http logging off for an app that only asked to quiet info
-        const methods = params({ logging: { methods: { info: false } } }).logging.methods
-
-        assert.strictEqual(methods.info, false, 'what the app asked for should stand')
-        assert.strictEqual(methods.http, true, 'and everything it did not mention should keep its default')
+        assert.strictEqual(methods.info, false)
+        assert.strictEqual(methods.http, true)
         assert.strictEqual(methods.error, true)
       })
 
-      it('should keep defaults a level below the one supplied', () => {
-        const p = params({ logging: { methods: { info: false } } })
-
-        assert.strictEqual(p.logging.quieterStartup, false, 'a sibling of the object that was supplied should survive too')
+      it('should keep the defaults of the objects around it', () => {
+        assert.strictEqual(paramsOf({ logging: { methods: { info: false } } }).logging.quieterStartup, false)
       })
 
-      it('should fill in defaults nested inside another param', () => {
-        const bodyParser = params({ bodyParser: { urlEncoded: { limit: '1mb' } } }).bodyParser
+      it('should keep the defaults of a param inside of another param', () => {
+        const { bodyParser } = paramsOf({ bodyParser: { urlEncoded: { limit: '1mb' } } })
 
-        assert.strictEqual(bodyParser.urlEncoded.limit, '1mb')
-        assert.strictEqual(bodyParser.urlEncoded.extended, true, 'the default alongside it should remain')
-        assert.deepStrictEqual(bodyParser.json, {}, 'and so should the sibling param')
+        assert.deepStrictEqual(bodyParser.urlEncoded, { limit: '1mb', extended: true })
+        assert.deepStrictEqual(bodyParser.json, {})
       })
 
-      it('should still let an app turn a default off', () => {
-        assert.strictEqual(params({ logging: { methods: { http: false } } }).logging.methods.http, false)
+      it('should let an app turn a default off', () => {
+        assert.strictEqual(paramsOf({ logging: { methods: { http: false } } }).logging.methods.http, false)
       })
 
-      it('should pass through options roosevelt knows nothing about', () => {
-        // helmet and formidable take arbitrary options bound for those modules, so filling in defaults must not amount to a allowlist
-        assert.strictEqual(params({ formidable: { maxFileSize: 99 } }).formidable.maxFileSize, 99)
-        assert.strictEqual(params({ formidable: { maxFileSize: 99 } }).formidable.multiples, true, 'while still restoring the default')
+      it('should pass through options for other modules', () => {
+        assert.deepStrictEqual(paramsOf({ formidable: { maxFileSize: 99 } }).formidable, { maxFileSize: 99, multiples: true })
       })
 
       it('should have the defaults in place before a ref reads them', () => {
-        // refs resolve partway through sourcing, so a ref reading a sub-param the app left out has to see the default rather than nothing
-        const p = params({
-          logging: { methods: { info: false } },
-          localhostOnly: rooseveltConfig.ref(param => param.logging.methods.http === true)
-        })
-
-        assert.strictEqual(p.localhostOnly, true, 'the ref should have seen the restored default, not undefined')
+        assert.strictEqual(paramsOf({ logging: { methods: { info: false } }, localhostOnly: ref(params => params.logging.methods.http === true) }).localhostOnly, true)
       })
 
       it('should fill defaults into what a ref returns, the same as a literal', () => {
-        // a ref is skipped on the way in, since it is an object roosevelt replaces wholesale, so the defaults have to be filled again once it has produced a real value
-        const methods = params({ logging: rooseveltConfig.ref(() => ({ methods: { info: false } })) }).logging.methods
+        const { methods } = paramsOf({ logging: ref(() => ({ methods: { info: false } })) }).logging
 
-        assert.strictEqual(methods.info, false, 'what the ref returned should stand')
-        assert.strictEqual(methods.http, true, 'and the defaults it left out should be filled in')
+        assert.strictEqual(methods.info, false)
+        assert.strictEqual(methods.http, true)
       })
     })
 
+    // checks that an app's params have the values in the sample config, with its paths resolved
+    function checkSampleParams (params, dir) {
+      const expected = structuredClone(sampleConfig)
+      const { requestHeader, ...exceptions } = expected.htmlValidator.exceptions // this is the old name of the header param
+      expected.htmlValidator.exceptions = { header: requestHeader, ...exceptions }
+
+      // the sample config does not have these, so they have their defaults
+      expected.https.caPath = null
+      expected.logging.methods.error = true
+
+      for (const name of ['staticsRoot', 'modelsPath', 'viewsPath', 'controllersPath', 'secretsPath', 'buildFolder', 'publicFolder']) expected[name] = path.join(dir, expected[name])
+      for (const name of ['html', 'css', 'js']) expected[name].sourcePath = path.join(expected.staticsRoot, expected[name].sourcePath)
+      for (const name of ['html', 'css']) expected[name].output = path.join(expected.publicFolder, expected[name].output)
+      for (const name of ['clientViews', 'clientControllers', 'clientModels']) expected[name].output = path.join(expected.buildFolder, expected[name].output)
+
+      const checked = Object.keys(params).filter(name => name in sampleConfig && !['preprocessedViewsPath', 'preprocessedStaticsPath'].includes(name))
+      assert.ok(checked.length > 40)
+      for (const name of checked) assert.deepStrictEqual(params[name], expected[name], `${name} was not correctly set`)
+    }
+
     it('should set params from constructor', () => {
-      // build roosevelt config from sample
-      const config = {
-        ...expectedFromSample(),
-        appDir
-      }
-
-      // initialize roosevelt
-      const app = require('../roosevelt')(config)
-
-      const appConfig = app.expressApp.get('params')
-
-      // do some param post-processing that matches what we expect from roosevelt
-      config.staticsRoot = path.join(config.appDir, config.staticsRoot)
-      config.modelsPath = path.join(config.appDir, config.modelsPath)
-      config.viewsPath = path.join(config.appDir, config.viewsPath)
-      config.controllersPath = path.join(config.appDir, config.controllersPath)
-      config.secretsPath = path.join(config.appDir, config.secretsPath)
-      config.buildFolder = (path.join(config.appDir, config.buildFolder))
-      config.publicFolder = (path.join(config.appDir, config.publicFolder))
-      config.html.sourcePath = path.join(config.staticsRoot, config.html.sourcePath)
-      config.html.output = path.join(config.publicFolder, config.html.output)
-      config.css.sourcePath = path.join(config.staticsRoot, config.css.sourcePath)
-      config.css.output = path.join(config.publicFolder, config.css.output)
-      config.js.sourcePath = path.join(config.staticsRoot, config.js.sourcePath)
-      config.clientViews.output = path.join(config.staticsRoot, config.clientViews.output)
-      config.clientControllers.output = path.join(config.staticsRoot, config.clientControllers.output)
-      config.clientModels.output = path.join(config.buildFolder, config.clientModels.output)
-
-      // for each param, test that its value is set in roosevelt
-      for (const key in appConfig) {
-        const param = appConfig[key]
-
-        if (!blocklist.includes(key)) {
-          assert.deepStrictEqual(param, config[key], `${key} was not correctly set`)
-        }
-      }
+      checkSampleParams(paramsOf(structuredClone(sampleConfig)), appDir)
     })
 
     it('should set params from rooseveltConfig.js', () => {
-      // set app directory
-      //
-      // a folder of its own, since the config stays in the module cache after the folder is deleted, and the other tests here would otherwise find it there
-      const appDir = path.join(__dirname, 'app/sourceParams/fromConfigFile')
+      const dir = path.join(appDir, 'fromConfigFile')
+      fs.outputFileSync(path.join(dir, 'rooseveltConfig.js'), `module.exports = ${JSON.stringify(sampleConfig)}`)
 
-      // build roosevelt config from sample
-      const configJson = {
-        ...expectedFromSample()
-      }
-
-      // create app directory
-      fs.ensureDirSync(path.join(appDir))
-
-      // generate rooseveltConfig.js with sample config
-      fs.outputFileSync(path.join(appDir, 'rooseveltConfig.js'), 'module.exports = ' + JSON.stringify(sampleConfig))
-
-      // initialize roosevelt
-      const app = require('../roosevelt')({
-        appDir
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      // do some param post-processing that matches what we expect from roosevelt
-      configJson.staticsRoot = path.join(appDir, configJson.staticsRoot)
-      configJson.modelsPath = path.join(appDir, configJson.modelsPath)
-      configJson.viewsPath = path.join(appDir, configJson.viewsPath)
-      configJson.controllersPath = path.join(appDir, configJson.controllersPath)
-      configJson.secretsPath = path.join(appDir, configJson.secretsPath)
-      configJson.buildFolder = (path.join(appDir, configJson.buildFolder))
-      configJson.publicFolder = (path.join(appDir, configJson.publicFolder))
-      configJson.html.sourcePath = path.join(configJson.staticsRoot, configJson.html.sourcePath)
-      configJson.html.output = path.join(configJson.publicFolder, configJson.html.output)
-      configJson.css.sourcePath = path.join(configJson.staticsRoot, configJson.css.sourcePath)
-      configJson.css.output = path.join(configJson.publicFolder, configJson.css.output)
-      configJson.js.sourcePath = path.join(configJson.staticsRoot, configJson.js.sourcePath)
-      configJson.clientViews.output = path.join(configJson.staticsRoot, configJson.clientViews.output)
-      configJson.clientControllers.output = path.join(configJson.staticsRoot, configJson.clientControllers.output)
-      configJson.clientModels.output = path.join(configJson.buildFolder, configJson.clientModels.output)
-
-      // for each param, test that its value is set in roosevelt
-      for (const key in appConfig) {
-        const param = appConfig[key]
-
-        if (!blocklist.includes(key)) {
-          assert.deepStrictEqual(param, configJson[key], `${key} was not correctly set`)
-        }
-      }
+      checkSampleParams(roosevelt({ appDir: dir }).expressApp.get('params'), dir)
     })
 
     it('should resolve refs against the finished params', () => {
-      // build roosevelt config with lots of variables
-      const config = {
-        appDir,
-        logging: {
-          methods: {
-            http: false,
-            info: false,
-            warn: false,
-            error: false
-          }
-        },
-        csrfProtection: false,
-        http: {
-          port: 4000
-        },
-        https: {
-          // a ref returns a real number, where the old template syntax produced a string that had to be coerced back
-          port: rooseveltConfig.ref(param => param.http.port + 1)
-        },
-        formidable: {
-          multiples: rooseveltConfig.ref(param => param.versionedPublic)
-        },
-        css: {
-          sourcePath: 'coolCss',
-          allowlist: [
-            rooseveltConfig.ref(param => path.join(param.css.sourcePath, 'hello.js'))
-          ]
-        },
-        js: {
-          sourcePath: 'coolJavaScript',
-          bundles: [
-            {
-              output: rooseveltConfig.ref(param => param.css.allowlist[0])
-            }
-          ]
-        },
-        symlinks: [
-          {
-            source: rooseveltConfig.ref(param => param.js.sourcePath),
-            dest: rooseveltConfig.ref(param => path.join(param.publicFolder, 'js'))
-          }
-        ],
+      const params = paramsOf({
+        http: { port: 4000 },
+        https: { port: ref(params => params.http.port + 1) },
+        formidable: { multiples: ref(params => params.versionedPublic) },
+        css: { sourcePath: 'coolCss', allowlist: [ref(params => path.join(params.css.sourcePath, 'hello.js'))] },
+        js: { sourcePath: 'coolJavaScript', bundles: [{ output: ref(params => params.css.allowlist[0]) }] },
+        symlinks: [{ source: ref(params => params.js.sourcePath), dest: ref(params => path.join(params.publicFolder, 'js')) }],
         versionedPublic: true,
-        hostPublic: rooseveltConfig.ref(param => param.makeBuildArtifacts)
-      }
+        hostPublic: ref(params => params.makeBuildArtifacts)
+      })
 
-      // initialize roosevelt
-      const app = require('../roosevelt')(config)
-
-      const appConfig = app.expressApp.get('params')
-
-      // check against various scenarios
-      assert.deepStrictEqual(appConfig.https.port, 4001, 'a ref returning a number should stay a number')
-      assert.deepStrictEqual(appConfig.css.allowlist[0], path.join(appConfig.staticsRoot, 'coolCss/hello.js'), 'a ref should see params roosevelt derived, such as the resolved css source path')
-      assert.deepStrictEqual(appConfig.symlinks[0].source, path.join(appConfig.staticsRoot, 'coolJavaScript'), 'a ref inside an array should resolve')
-      assert.deepStrictEqual(appConfig.symlinks[0].dest, path.join(appConfig.publicFolder, 'js'), 'a ref inside an array should resolve')
-      assert.deepStrictEqual(appConfig.js.bundles[0].output, path.join(appConfig.staticsRoot, 'coolCss/hello.js'), 'a ref that reads a value produced by another ref should resolve')
-      assert.deepStrictEqual(appConfig.formidable.multiples, true, 'a ref returning a boolean should stay a boolean')
-      assert.deepStrictEqual(appConfig.hostPublic, false, 'a ref returning false should stay false')
+      assert.strictEqual(params.https.port, 4001, 'a ref returning a number should stay a number')
+      assert.strictEqual(params.css.allowlist[0], path.join(params.staticsRoot, 'coolCss/hello.js'), 'a ref should see paths once they are resolved')
+      assert.deepStrictEqual(params.symlinks, [{ source: path.join(params.staticsRoot, 'coolJavaScript'), dest: path.join(params.publicFolder, 'js') }], 'a ref inside an array should resolve')
+      assert.strictEqual(params.js.bundles[0].output, path.join(params.staticsRoot, 'coolCss/hello.js'), 'a ref that reads a value produced by another ref should resolve')
+      assert.strictEqual(params.formidable.multiples, true, 'a ref returning a boolean should stay a boolean')
+      assert.strictEqual(params.hostPublic, false, 'a ref returning false should stay false')
     })
   })
 
   describe('command line', () => {
-    let processArgv
+    const modeFlags = {
+      'production-proxy': ['--production-proxy-mode', '--prodproxy', '-x'],
+      production: ['--production-mode', '--prod', '-p'],
+      development: ['--development-mode', '--dev', '-d']
+    }
+    for (const [mode, flags] of Object.entries(modeFlags)) {
+      for (const flag of flags) {
+        it(`should set ${mode} mode via ${flag}`, () => {
+          process.argv.push(flag)
+          assert.strictEqual(paramsOf({ mode: mode === 'development' ? 'production' : 'development' }).mode, mode)
+        })
+      }
+    }
 
-    before(() => {
-      // backup cli flags
-      processArgv = process.argv.slice()
-    })
+    for (const flag of ['--build', '-b']) {
+      it(`should build and not serve via ${flag}`, () => {
+        process.argv.push(flag)
+        const params = paramsOf()
 
-    afterEach(() => {
-      // restore cli flags
-      process.argv = processArgv.slice()
-    })
-
-    it('should build and not serve via --build', () => {
-      // --build has always meant "build the app and stop there"
-      //
-      // it sets two separate things: what gets built, and whether the app serves it afterwards
-      process.argv.push('--build')
-
-      const appConfig = require('../roosevelt')({ ...config }).expressApp.get('params')
-
-      assert.strictEqual(appConfig.makeBuildArtifacts, 'staticsOnly')
-      assert.strictEqual(appConfig.buildOnly, true)
-    })
-
-    it('should build and not serve via -b', () => {
-      process.argv.push('-b')
-
-      const appConfig = require('../roosevelt')({ ...config }).expressApp.get('params')
-
-      assert.strictEqual(appConfig.makeBuildArtifacts, 'staticsOnly')
-      assert.strictEqual(appConfig.buildOnly, true)
-    })
+        assert.strictEqual(params.makeBuildArtifacts, 'staticsOnly')
+        assert.strictEqual(params.buildOnly, true)
+      })
+    }
 
     it('should not turn a static site into a build only run just because it is a static site', () => {
-      // a static site says staticsOnly in its config for good, and still wants to be served when run without --build
-      const appConfig = require('../roosevelt')({ ...config, makeBuildArtifacts: 'staticsOnly' }).expressApp.get('params')
+      const params = paramsOf({ makeBuildArtifacts: 'staticsOnly' })
 
-      assert.strictEqual(appConfig.makeBuildArtifacts, 'staticsOnly')
-      assert.strictEqual(appConfig.buildOnly, false)
+      assert.strictEqual(params.makeBuildArtifacts, 'staticsOnly')
+      assert.strictEqual(params.buildOnly, false)
     })
 
-    it('should set production proxy mode via --production-proxy-mode', () => {
-      // add the cli flag
-      process.argv.push('--production-proxy-mode')
+    for (const [enable, flags] of [[true, ['--enable-validator', '--html-validator', '-h']], [false, ['--disable-validator', '--raw', '-r']]]) {
+      for (const flag of flags) {
+        it(`should ${enable ? 'enable' : 'disable'} html validator via ${flag}`, () => {
+          process.argv.push(flag)
+          assert.strictEqual(paramsOf({ mode: 'development', htmlValidator: { enable: !enable } }).htmlValidator.enable, enable)
+        })
+      }
+    }
 
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
+    for (const flag of modeFlags.development) {
+      it(`should leave a js bundler verbose setting from the config alone when switching to development mode via ${flag}`, () => {
+        process.argv.push(flag)
+        const params = paramsOf({ mode: 'production', js: { verbose: true } })
+
+        assert.strictEqual(params.mode, 'development')
+        assert.strictEqual(params.js.verbose, true)
       })
+    }
 
-      const appConfig = app.expressApp.get('params')
+    for (const flag of ['--jsbundler', '--jsb', '-j']) {
+      it(`should enable js bundler verbose error handler via ${flag}=verbose and ${flag}=verbose-file`, () => {
+        process.argv = [...realArgv, `${flag}=verbose`]
+        assert.strictEqual(paramsOf({ mode: 'development' }).js.verbose, true)
 
-      assert.deepStrictEqual(appConfig.mode, 'production-proxy')
-    })
-
-    it('should set production proxy mode via --prodproxy', () => {
-      // add the cli flag
-      process.argv.push('--prodproxy')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
+        process.argv = [...realArgv, `${flag}=verbose-file`]
+        assert.strictEqual(paramsOf({ mode: 'development' }).js.verbose, 'file')
       })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.mode, 'production-proxy')
-    })
-
-    it('should set production proxy mode via -x', () => {
-      // add the cli flag
-      process.argv.push('-x')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.mode, 'production-proxy')
-    })
-
-    it('should set production mode via --production-mode', () => {
-      // add the cli flag
-      process.argv.push('--production-mode')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.mode, 'production')
-    })
-
-    it('should set production mode via --prod', () => {
-      // add the cli flag
-      process.argv.push('--prod')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.mode, 'production')
-    })
-
-    it('should set production mode via -p', () => {
-      // add the cli flag
-      process.argv.push('-p')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.mode, 'production')
-    })
-
-    it('should set development mode via --development-mode', () => {
-      // add the cli flag
-      process.argv.push('--development-mode')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'production',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.mode, 'development')
-    })
-
-    it('should set development mode via --dev', () => {
-      // add the cli flag
-      process.argv.push('--dev')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'production',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.mode, 'development')
-    })
-
-    it('should set development mode via -d', () => {
-      // add the cli flag
-      process.argv.push('-d')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'production',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.mode, 'development')
-    })
-
-    it('should enable html validator via --enable-validator', () => {
-      // add the cli flag
-      process.argv.push('--enable-validator')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        htmlValidator: {
-          enable: false
-        },
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.htmlValidator.enable, true)
-    })
-
-    it('should enable html validator via --html-validator', () => {
-      // add the cli flag
-      process.argv.push('--html-validator')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        htmlValidator: {
-          enable: false
-        },
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.htmlValidator.enable, true)
-    })
-
-    it('should enable html validator via -h', () => {
-      // add the cli flag
-      process.argv.push('-h')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        htmlValidator: {
-          enable: false
-        },
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.htmlValidator.enable, true)
-    })
-
-    it('should disable html validator via --disable-validator', () => {
-      // add the cli flag
-      process.argv.push('--disable-validator')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        htmlValidator: {
-          enable: true
-        },
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.htmlValidator.enable, false)
-    })
-
-    it('should disable html validator via --raw', () => {
-      // add the cli flag
-      process.argv.push('--raw')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        htmlValidator: {
-          enable: true
-        },
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.htmlValidator.enable, false)
-    })
-
-    it('should disable html validator via -r', () => {
-      // add the cli flag
-      process.argv.push('-r')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        htmlValidator: {
-          enable: true
-        },
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.htmlValidator.enable, false)
-    })
-
-    it('should leave a js bundler verbose setting from the config alone when switching to development mode via --development-mode', () => {
-      // a mode flag only changes the mode, so a verbose bundler the app asked for in its config has to survive it
-      process.argv.push('--development-mode')
-
-      const app = require('../roosevelt')({
-        mode: 'production',
-        ...config,
-        js: { verbose: true }
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.strictEqual(appConfig.mode, 'development', 'the flag should still have changed the mode')
-      assert.strictEqual(appConfig.js.verbose, true)
-    })
-
-    it('should leave a js bundler verbose setting from the config alone when switching to development mode via --dev', () => {
-      // a mode flag only changes the mode, so a verbose bundler the app asked for in its config has to survive it
-      process.argv.push('--dev')
-
-      const app = require('../roosevelt')({
-        mode: 'production',
-        ...config,
-        js: { verbose: true }
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.strictEqual(appConfig.mode, 'development', 'the flag should still have changed the mode')
-      assert.strictEqual(appConfig.js.verbose, true)
-    })
-
-    it('should leave a js bundler verbose setting from the config alone when switching to development mode via -d', () => {
-      // a mode flag only changes the mode, so a verbose bundler the app asked for in its config has to survive it
-      process.argv.push('-d')
-
-      const app = require('../roosevelt')({
-        mode: 'production',
-        ...config,
-        js: { verbose: true }
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.strictEqual(appConfig.mode, 'development', 'the flag should still have changed the mode')
-      assert.strictEqual(appConfig.js.verbose, true)
-    })
+    }
 
     it('should leave js bundler verbose off when --jsbundler is given no value', () => {
-      // only verbose and verbose-file mean anything, so the bare flag should not switch it on by accident
       process.argv.push('--jsbundler')
-
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
-      })
-
-      assert.strictEqual(app.expressApp.get('params').js.verbose, false)
-    })
-
-    it('should enable js bundler verbose error handler via -- --jsbundler=verbose', () => {
-      // add the cli flag
-      process.argv.push('--jsbundler=verbose')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-      assert.deepStrictEqual(appConfig.js.verbose, true)
-    })
-
-    it('should enable js bundler verbose error handler via -- --jsb=verbose', () => {
-      // add the cli flag
-      process.argv.push('--jsb=verbose')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-      assert.deepStrictEqual(appConfig.js.verbose, true)
-    })
-
-    it('should enable js bundler verbose error handler via -- -j=verbose', () => {
-      // add the cli flag
-      process.argv.push('-j=verbose')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-      assert.deepStrictEqual(appConfig.js.verbose, true)
-    })
-
-    it('should enable js bundler verbose error handler via -- --jsbundler=verbose-file', () => {
-      // add the cli flag
-      process.argv.push('--jsbundler=verbose-file')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.js.verbose, 'file')
-    })
-
-    it('should enable js bundler verbose error handler via -- --jsb=verbose-file', () => {
-      // add the cli flag
-      process.argv.push('--jsb=verbose-file')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.js.verbose, 'file')
-    })
-
-    it('should enable js bundler verbose error handler via -- -j=verbose-file', () => {
-      // add the cli flag
-      process.argv.push('-j=verbose-file')
-
-      // initialize roosevelt with inverse configs
-      const app = require('../roosevelt')({
-        mode: 'development',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.js.verbose, 'file')
+      assert.strictEqual(paramsOf({ mode: 'development' }).js.verbose, false)
     })
   })
 
   describe('environment variables', () => {
-    const appConfig = {
-      appDir,
-      csrfProtection: false,
-      logging: {
-        methods: {
-          http: false,
-          info: false,
-          warn: false
-        }
-      },
-      https: {
-        port: 12345
-      }
-    }
-    let app
-
-    // every env var these tests set is put back the way it was, so a test that fails partway through cannot hand its environment to the next one
-    const envVars = ['PORT', 'NODE_PORT', 'HTTP_PORT', 'HTTPS_PORT', 'DISABLE_HTTPS', 'SWAP_HTTPS_TO_HTTP', 'QUIETER_STARTUP']
-    let savedEnv
-    let processArgv
-
-    before(() => {
-      savedEnv = Object.fromEntries(envVars.map(name => [name, process.env[name]]))
-      processArgv = process.argv.slice()
-    })
-
-    afterEach(() => {
-      for (const name of envVars) {
-        if (savedEnv[name] === undefined) delete process.env[name]
-        else process.env[name] = savedEnv[name]
-      }
-      process.argv = processArgv.slice()
-    })
-
-    it('should take the http port from PORT, which is what hosts and local proxies set', () => {
+    it('should take the http port from PORT', () => {
       process.env.PORT = 20679
-      const app = require('../roosevelt')({ ...config, https: { enable: false } })
-
-      assert.strictEqual(Number(app.expressApp.get('params').http.port), 20679)
+      assert.strictEqual(paramsOf().http.port, 20679)
     })
 
-    it('should let NODE_PORT outrank PORT, since PORT is a name that may belong to something else', () => {
+    it('should let NODE_PORT outrank PORT', () => {
       process.env.NODE_PORT = 20680
       process.env.PORT = 20679
-      const app = require('../roosevelt')({ ...config, https: { enable: false } })
-
-      assert.strictEqual(Number(app.expressApp.get('params').http.port), 20680)
+      assert.strictEqual(paramsOf().http.port, 20680)
     })
 
     it('should let HTTP_PORT outrank both of them', () => {
       process.env.HTTP_PORT = 20681
       process.env.NODE_PORT = 20680
       process.env.PORT = 20679
-      const app = require('../roosevelt')({ ...config, https: { enable: false } })
-
-      assert.strictEqual(Number(app.expressApp.get('params').http.port), 20681)
+      assert.strictEqual(paramsOf().http.port, 20681)
     })
 
     it('should give PORT to https alone when both servers are on, rather than starting both on it', () => {
-      // PORT used to be read for both ports, so an app with both servers on tried to listen twice on the same port and failed to start
       process.env.PORT = 20682
-      const params = require('../roosevelt')({ ...config, http: { enable: true, port: 20683 }, https: { enable: true, port: 20684 } }).expressApp.get('params')
+      const { http, https } = paramsOf({ http: { enable: true, port: 20683 }, https: { enable: true, port: 20684 } })
 
-      assert.strictEqual(Number(params.https.port), 20682, 'https should take PORT')
-      assert.strictEqual(Number(params.http.port), 20683, 'http should keep its own port')
+      assert.strictEqual(https.port, 20682)
+      assert.strictEqual(http.port, 20683)
     })
 
     it('should give NODE_PORT to http when SWAP_HTTPS_TO_HTTP switches https off', () => {
-      // the swap decides which server the generic port belongs to, so it has to be honored before the port is handed out
       process.env.SWAP_HTTPS_TO_HTTP = 'true'
       process.env.NODE_PORT = 20685
-      const params = require('../roosevelt')({ ...config, http: { enable: false, port: 20686 }, https: { enable: true, port: 20687 } }).expressApp.get('params')
+      const { http, https } = paramsOf({ http: { enable: false, port: 20686 }, https: { enable: true, port: 20687 } })
 
-      assert.strictEqual(params.https.enable, false)
-      assert.strictEqual(params.http.enable, true)
-      assert.strictEqual(Number(params.http.port), 20685)
+      assert.strictEqual(https.enable, false)
+      assert.strictEqual(http.enable, true)
+      assert.strictEqual(http.port, 20685)
     })
 
     it('should give PORT to http when DISABLE_HTTPS switches https off', () => {
       process.env.DISABLE_HTTPS = 'true'
       process.env.PORT = 20688
-      const params = require('../roosevelt')({ ...config, http: { enable: true, port: 20689 }, https: { enable: true, port: 20690 } }).expressApp.get('params')
+      const { http, https } = paramsOf({ http: { enable: true, port: 20689 }, https: { enable: true, port: 20690 } })
 
-      assert.strictEqual(params.https.enable, false)
-      assert.strictEqual(Number(params.http.port), 20688)
+      assert.strictEqual(https.enable, false)
+      assert.strictEqual(http.port, 20688)
     })
 
-    it('should change the https.port param to 20678', () => {
+    it('should take the https port from HTTPS_PORT', () => {
       process.env.HTTPS_PORT = 20678
-
-      app = require('../roosevelt')(appConfig)
-      assert.strictEqual(app.expressApp.get('params').https.port, 20678)
+      assert.strictEqual(paramsOf({ https: { port: 12345 } }).https.port, 20678)
     })
 
-    it('should ignore an env var that is present but empty and use the supplied param instead', () => {
+    it('should ignore an env var that is present but empty, and leave it as it is', () => {
       process.env.HTTPS_PORT = ''
+      process.env.NODE_PORT = ''
+      const { http, https } = paramsOf({ http: { port: 3000 }, https: { port: 12345 } })
 
-      app = require('../roosevelt')(appConfig)
-      assert.strictEqual(app.expressApp.get('params').https.port, 12345)
-    })
-
-    it('should restore an env var that is present but empty after sourcing params', () => {
-      process.env.HTTPS_PORT = ''
-
-      app = require('../roosevelt')(appConfig)
+      assert.strictEqual(https.port, 12345)
+      assert.strictEqual(http.port, 3000)
       assert.strictEqual(process.env.HTTPS_PORT, '')
     })
 
     it('should take quieterStartup from QUIETER_STARTUP', () => {
       process.env.QUIETER_STARTUP = 'true'
-
-      assert.strictEqual(require('../roosevelt')({ ...config }).expressApp.get('params').logging.quieterStartup, true)
+      assert.strictEqual(paramsOf().logging.quieterStartup, true)
     })
 
-    it('should let the --quieter-startup flag outrank QUIETER_STARTUP, as a flag outranks an env var everywhere else', () => {
-      process.env.QUIETER_STARTUP = 'false'
-      process.argv.push('--quieter-startup')
+    for (const flag of ['--quieter-startup', '-q']) {
+      it(`should let the ${flag} flag outrank QUIETER_STARTUP`, () => {
+        process.env.QUIETER_STARTUP = 'false'
+        process.argv.push(flag)
+        assert.strictEqual(paramsOf().logging.quieterStartup, true)
+      })
+    }
 
-      assert.strictEqual(require('../roosevelt')({ ...config }).expressApp.get('params').logging.quieterStartup, true)
-    })
-
-    it('should let the -q flag outrank QUIETER_STARTUP too', () => {
-      process.env.QUIETER_STARTUP = 'false'
-      process.argv.push('-q')
-
-      assert.strictEqual(require('../roosevelt')({ ...config }).expressApp.get('params').logging.quieterStartup, true)
-    })
-
-    it('should prefer the mode the app gave the constructor over NODE_ENV, which is inherited from wherever the app runs', () => {
+    it('should prefer the mode the app gave the constructor over NODE_ENV', () => {
       process.env.NODE_ENV = 'production'
-      app = require('../roosevelt')({ ...appConfig, mode: 'development' })
-      assert.strictEqual(app.expressApp.get('params').mode, 'development')
+      assert.strictEqual(paramsOf({ mode: 'development' }).mode, 'development')
     })
 
     it('should take the mode from NODE_ENV when the app gives the constructor none', () => {
       process.env.NODE_ENV = 'development'
-      app = require('../roosevelt')({ ...appConfig })
-      assert.strictEqual(app.expressApp.get('params').mode, 'development')
+      assert.strictEqual(paramsOf().mode, 'development')
     })
 
     it('should prefer NODE_ENV over a mode in the config file', () => {
-      const appDir = path.join(__dirname, 'app/nodeEnvOverConfigFile')
-      fs.outputFileSync(path.join(appDir, 'roosevelt.config.js'), 'module.exports = { mode: \'production\' }')
+      const dir = path.join(appDir, 'nodeEnvOverConfigFile')
+      fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), "module.exports = { mode: 'production' }")
       process.env.NODE_ENV = 'development'
-      try {
-        app = require('../roosevelt')({ ...appConfig, appDir })
-        assert.strictEqual(app.expressApp.get('params').mode, 'development')
-      } finally {
-        fs.rmSync(appDir, { recursive: true, force: true })
-      }
+      assert.strictEqual(paramsOf({ appDir: dir }).mode, 'development')
     })
 
     it('should give each app the mode it was given, rather than one another app set NODE_ENV to earlier in the same process', () => {
-      require('../roosevelt')({ ...appConfig, mode: 'production' }) // which sets NODE_ENV to production
+      paramsOf({ mode: 'production' })
       assert.strictEqual(process.env.NODE_ENV, 'production')
-      app = require('../roosevelt')({ ...appConfig, mode: 'development' })
-      assert.strictEqual(app.expressApp.get('params').mode, 'development')
+      assert.strictEqual(paramsOf({ mode: 'development' }).mode, 'development')
     })
 
     it('should ignore an empty NODE_ENV and use the supplied mode param instead', () => {
       process.env.NODE_ENV = ''
-
-      app = require('../roosevelt')({ ...appConfig, mode: 'development' })
-      assert.strictEqual(app.expressApp.get('params').mode, 'development')
-    })
-
-    it('should ignore an empty NODE_PORT and leave the supplied http.port param intact', () => {
-      process.env.NODE_PORT = ''
-
-      app = require('../roosevelt')({ ...appConfig, https: { enable: false }, http: { enable: true, port: 3000 } })
-      assert.strictEqual(app.expressApp.get('params').http.port, 3000)
+      assert.strictEqual(paramsOf({ mode: 'development' }).mode, 'development')
     })
   })
 
   describe('special cases', () => {
-    it('should default mode to production if it has an invalid value', () => {
-      // initialize roosevelt with weird mode value
-      const app = require('../roosevelt')({
-        mode: 'weird',
-        ...config
-      })
-
-      const appConfig = app.expressApp.get('params')
-
-      assert.deepStrictEqual(appConfig.mode, 'production')
-    })
-
-    it('should prepend / to routePrefix param', () => {
-      // initialize roosevelt with weird mode value
-      const app = require('../roosevelt')({
-        ...config,
-        routePrefix: 'foo'
-      })
-
-      const prefix = app.expressApp.get('params').routePrefix
-
-      assert.deepStrictEqual(prefix, '/foo')
-    })
-
-    it('should eliminate trailing / from routePrefix param', () => {
-      // initialize roosevelt with weird mode value
-      const app = require('../roosevelt')({
-        ...config,
-        routePrefix: 'foo/'
-      })
-
-      const prefix = app.expressApp.get('params').routePrefix
-
-      assert.deepStrictEqual(prefix, '/foo')
+    it('should start the routePrefix param with a slash and not end it with one', () => {
+      for (const routePrefix of ['foo', 'foo/', '/foo', '/foo/', ' foo ']) assert.strictEqual(paramsOf({ routePrefix }).routePrefix, '/foo', routePrefix)
     })
 
     it('should default routePrefix to empty string if set to nonstring value', () => {
-      // initialize roosevelt with weird mode value
-      const app = require('../roosevelt')({
-        ...config,
-        routePrefix: []
-      })
+      assert.strictEqual(paramsOf({ routePrefix: [] }).routePrefix, '')
+    })
+  })
 
-      const prefix = app.expressApp.get('params').routePrefix
+  describe('warning about typos', () => {
+    // returns the warnings about an app's params
+    const warningsOf = options => sourceParams({ appDir, ...options }).warnings
 
-      assert.deepStrictEqual(prefix, '')
+    it('should log the warnings when the app starts', () => {
+      captureLogs.start()
+      const params = paramsOf({ logging: { methods: { http: false, info: false } }, publicFoldr: 'public' })
+      assert.match(captureLogs.stop(), /There is no `publicFoldr` param, so it has no effect\. Did you mean: publicFolder\?/)
+      assert.strictEqual(params.publicFoldr, undefined)
+    })
+
+    it('should suggest names for params that are close to a real one, wherever they are', () => {
+      for (const [options, name, suggestion] of [
+        [{ makeBuildArtifact: true }, 'makeBuildArtifact', 'makeBuildArtifacts'],
+        [{ css: { compilr: { enable: true } } }, 'css.compilr', 'compiler'],
+        [{ html: { minifier: { enabled: true } } }, 'html.minifier.enabled', 'enable'],
+        [{ clientViews: { blacklist: [] } }, 'clientViews.blacklist', 'blocklist'],
+        [{ csrfProtection: { exemption: ['/webhook'] } }, 'csrfProtection.exemption', 'exemptions'],
+        [{ css: { versionFile: { filename: '_version.scss', varName: 'version' } } }, 'css.versionFile.filename', 'fileName'],
+        [{ expressSessionStore: { presetOptions: { checkperiod: 1 } } }, 'expressSessionStore.presetOptions.checkperiod', 'checkPeriod']
+      ]) assert.deepStrictEqual(warningsOf(options), [`There is no \`${name}\` param, so it has no effect. Did you mean: ${suggestion}?`])
+    })
+
+    it('should not warn about names that are not close to one, or that belong to other modules', () => {
+      assert.deepStrictEqual(warningsOf({ myOwnSetting: true, helmet: { frameguards: false }, formidable: { multiple: true }, html: { models: { mode: 1 } }, https: { options: { certs: 'cert.pem' } } }), [])
+    })
+
+    it('should leave params that the deprecation checker looks for to it', () => {
+      assert.deepStrictEqual(warningsOf({ expressVersion: 5, onReqStart: () => {} }), [])
+    })
+
+    it('should run in production mode if the mode is invalid, and suggest one that is valid', () => {
+      assert.strictEqual(paramsOf({ mode: 'weird' }).mode, 'production')
+      assert.deepStrictEqual(warningsOf({ mode: 'weird' }), ['There is no "weird" mode, so this app is running in production mode. The modes are: development, production, production-proxy.'])
+      assert.deepStrictEqual(warningsOf({ mode: 'developement' }), ['There is no "developement" mode, so this app is running in production mode. The modes are: development, production, production-proxy. Did you mean: development?'])
+    })
+
+    it('should warn about a makeBuildArtifacts value that counts as true', () => {
+      assert.deepStrictEqual(warningsOf({ makeBuildArtifacts: 'staticOnly' }), ['The `makeBuildArtifacts` param is set to "staticOnly", which counts as true. It can be true, false, or "staticsOnly". Did you mean: staticsOnly?'])
+      for (const makeBuildArtifacts of [true, false, 'staticsOnly']) assert.deepStrictEqual(warningsOf({ makeBuildArtifacts }), [])
+    })
+
+    it('should warn once about each env of a bundle that is not a mode', () => {
+      const bundles = ['prodution', 'prodution', 'dev', 'development', 'production', undefined].map(env => ({ env, config: {} }))
+      assert.deepStrictEqual(warningsOf({ js: { bundles } }), [
+        'A bundle in `js.bundles` has its `env` set to "prodution", so it is never built. It can be development or production. Did you mean: production?',
+        'A bundle in `js.bundles` has its `env` set to "dev", so it is never built. It can be development or production.'
+      ])
     })
   })
 
   describe('where params are read from', () => {
-    // each test gets a folder of its own, because a config file is loaded with require and would otherwise come back out of the module cache
+    // makes a folder for a test to put a config file in, since node only loads the file at a path once
     let run = 0
     function freshDir () {
       const dir = path.join(appDir, 'readFrom', String(++run))
@@ -946,255 +379,133 @@ describe('sourceParams', () => {
       return dir
     }
 
-    // console.error is what reports a config file that fails to load, and it is collected here rather than left to land on stderr, where the suite would rightly call it unexpected
-    function collectConsoleErrors (fn) {
+    // makes an app and returns what it printed with console.error, which is how a config file that fails to load is reported
+    function consoleErrorsOf (options) {
       const realError = console.error
       const errors = []
       console.error = (...args) => errors.push(args.map(arg => arg instanceof Error ? arg.message : String(arg)).join(' '))
       try {
-        return { result: fn(), errors }
+        paramsOf(options)
       } finally {
         console.error = realError
       }
+      return errors
     }
 
     it('should show the error from a config file that requires a package that is not installed', () => {
-      // node names the config itself in the message as the file that asked for the missing package, which is how this used to be mistaken for the config simply being absent
       const dir = freshDir()
-      fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), 'require(\'a-package-nobody-installed\')\nmodule.exports = {}\n')
+      fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), "require('a-package-nobody-installed')\nmodule.exports = {}\n")
 
-      const { errors } = collectConsoleErrors(() => require('../roosevelt')({ ...config, appDir: dir }))
+      const errors = consoleErrorsOf({ appDir: dir })
 
       assert.ok(errors.some(error => error.includes('a-package-nobody-installed')), `expected the missing package to be reported, got: ${JSON.stringify(errors)}`)
     })
 
     it('should say nothing when there is no config file at all', () => {
-      const dir = freshDir()
-
-      const { errors } = collectConsoleErrors(() => require('../roosevelt')({ ...config, appDir: dir }))
-
-      assert.deepStrictEqual(errors, [])
+      assert.deepStrictEqual(consoleErrorsOf({ appDir: freshDir() }), [])
     })
 
     it('should read the package.json and config file of an app given a relative appDir', () => {
-      // a relative path made require look for a package named after it in node_modules, which failed quietly and left the app running on defaults
       const dir = freshDir()
       fs.outputJsonSync(path.join(dir, 'package.json'), { name: 'relativeAppDir', version: '1.2.3' })
       fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), 'module.exports = { http: { port: 20691 } }')
 
-      const params = require('../roosevelt')({ ...config, appDir: path.relative(process.cwd(), dir) }).expressApp.get('params')
+      const params = paramsOf({ appDir: path.relative(process.cwd(), dir) })
 
-      assert.strictEqual(params.pkg.name, 'relativeAppDir', 'package.json should have been read')
-      assert.strictEqual(params.http.port, 20691, 'the config file should have been read')
-      assert.strictEqual(params.appDir, dir, 'and the app directory should be handed on resolved')
-      assert.strictEqual(params.secretsPath, path.join(dir, 'secrets'), 'so that the paths built from it are absolute too')
+      assert.strictEqual(params.pkg.name, 'relativeAppDir')
+      assert.strictEqual(params.http.port, 20691)
+      assert.strictEqual(params.appDir, dir)
+      assert.strictEqual(params.secretsPath, path.join(dir, 'secrets'))
     })
 
     describe('the html validator\'s header exception', () => {
-      it('should be called header, which is the name the validator reads', () => {
-        const exceptions = require('../roosevelt')({ ...config }).expressApp.get('params').htmlValidator.exceptions
+      const exceptionsOf = options => paramsOf(options).htmlValidator.exceptions
 
-        assert.strictEqual(exceptions.header, 'Partial')
-        assert.strictEqual('requestHeader' in exceptions, false)
+      it('should be called header', () => {
+        assert.deepStrictEqual(exceptionsOf(), { header: 'Partial', modelValue: '_disableValidator' })
       })
 
       it('should still honor the old requestHeader name', () => {
-        const exceptions = require('../roosevelt')({ ...config, htmlValidator: { exceptions: { requestHeader: 'X-Old-Name' } } }).expressApp.get('params').htmlValidator.exceptions
-
-        assert.strictEqual(exceptions.header, 'X-Old-Name')
+        assert.strictEqual(exceptionsOf({ htmlValidator: { exceptions: { requestHeader: 'X-Old-Name' } } }).header, 'X-Old-Name')
       })
 
       it('should honor the old name from the config file too', () => {
         const dir = freshDir()
-        fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), 'module.exports = { htmlValidator: { exceptions: { requestHeader: \'X-From-Config\' } } }')
+        fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), "module.exports = { htmlValidator: { exceptions: { requestHeader: 'X-From-Config' } } }")
 
-        const exceptions = require('../roosevelt')({ ...config, appDir: dir }).expressApp.get('params').htmlValidator.exceptions
-
-        assert.strictEqual(exceptions.header, 'X-From-Config')
+        assert.strictEqual(exceptionsOf({ appDir: dir }).header, 'X-From-Config')
       })
 
       it('should let header win when both names are set', () => {
-        const exceptions = require('../roosevelt')({ ...config, htmlValidator: { exceptions: { header: 'X-New-Name', requestHeader: 'X-Old-Name' } } }).expressApp.get('params').htmlValidator.exceptions
-
-        assert.strictEqual(exceptions.header, 'X-New-Name')
+        assert.strictEqual(exceptionsOf({ htmlValidator: { exceptions: { header: 'X-New-Name', requestHeader: 'X-Old-Name' } } }).header, 'X-New-Name')
       })
     })
 
     describe('https.caPath', () => {
       it('should default to null, which keeps the authority in secretsPath', () => {
-        assert.strictEqual(require('../roosevelt')({ ...config }).expressApp.get('params').https.caPath, null)
+        assert.strictEqual(paramsOf().https.caPath, null)
       })
 
       it('should resolve a relative path against the app directory', () => {
-        assert.strictEqual(require('../roosevelt')({ ...config, https: { caPath: 'sharedCA' } }).expressApp.get('params').https.caPath, path.join(appDir, 'sharedCA'))
+        assert.strictEqual(paramsOf({ https: { caPath: 'sharedCA' } }).https.caPath, path.join(appDir, 'sharedCA'))
       })
 
       it('should leave an absolute path where it points, so an authority can be shared between apps', () => {
-        const shared = path.join(__dirname, 'app/sourceParams/elsewhere/ca')
-
-        assert.strictEqual(require('../roosevelt')({ ...config, https: { caPath: shared } }).expressApp.get('params').https.caPath, shared)
+        const caPath = path.join(__dirname, 'app/elsewhere/ca')
+        assert.strictEqual(paramsOf({ https: { caPath } }).https.caPath, caPath)
       })
     })
   })
 
   describe('overriding command line args', () => {
-    let processArgv
+    const modeSchema = { rooseveltConfig: { mode: { commandLineArg: { development: ['--dev-mode-new'] } } } }
+    const verboseSchema = { rooseveltConfig: { js: { verbose: { commandLineArg: ['--js-verbose'] } } } }
+    const portSchema = { rooseveltConfig: { http: { port: { commandLineArg: ['--http-port'] } } } }
 
-    // most of roosevelt's flags are switches, meaning supplying the flag implies a value rather than carrying one, so they are overridden a value at a time
-    const schema = {
-      rooseveltConfig: {
-        mode: { // the name of the roosevelt param we're overriding
-          commandLineArg: { // what we're changing the cli flags to
-            development: ['--dev-mode-new']
-          }
-        }
-      }
-    }
+    it('should replace the flags of a value', () => {
+      process.argv = [...realArgv, '--dev']
+      assert.strictEqual(paramsOf({}, modeSchema).mode, 'production')
 
-    // a flag that carries its own value is overridden with a plain list instead
-    const valueFlagSchema = {
-      rooseveltConfig: {
-        js: {
-          verbose: {
-            commandLineArg: ['--js-verbose']
-          }
-        }
-      }
-    }
-
-    before(() => {
-      // backup cli flags
-      processArgv = process.argv.slice()
+      process.argv = [...realArgv, '--dev-mode-new']
+      assert.strictEqual(paramsOf({}, modeSchema).mode, 'development')
     })
 
-    afterEach(() => {
-      // restore cli flags
-      process.argv = processArgv.slice()
+    it('should leave the flags of values that were not overridden alone', () => {
+      process.argv.push('--production-proxy-mode')
+      assert.strictEqual(paramsOf({}, modeSchema).mode, 'production-proxy')
     })
 
-    it('should not set params based on default flags', (t, done) => {
-      process.argv.push('--dev') // the original cli flag
+    it('should replace a flag that carries a value', () => {
+      process.argv = [...realArgv, '--jsbundler', 'verbose']
+      assert.strictEqual(paramsOf({}, verboseSchema).js.verbose, false)
 
-      const app = require('../roosevelt')({
-        ...config
-      }, schema)
-
-      assert.deepStrictEqual(app.expressApp.get('params').mode, 'production')
-      done()
+      process.argv = [...realArgv, '--js-verbose', 'verbose']
+      assert.strictEqual(paramsOf({}, verboseSchema).js.verbose, true)
     })
 
-    it('should set params based on specified flags', (t, done) => {
-      process.argv.push('--dev-mode-new') // the new cli flag
-
-      const app = require('../roosevelt')({
-        ...config
-      }, schema)
-
-      assert.deepStrictEqual(app.expressApp.get('params').mode, 'development')
-      done()
-    })
-
-    it('should leave the flags of values that were not overridden alone', (t, done) => {
-      process.argv.push('--production-proxy-mode') // a flag of the same param that the schema did not touch
-
-      const app = require('../roosevelt')({
-        ...config
-      }, schema)
-
-      assert.deepStrictEqual(app.expressApp.get('params').mode, 'production-proxy')
-      done()
-    })
-
-    it('should not set params based on the default flag of a flag that carries a value', (t, done) => {
-      process.argv.push('--jsbundler') // the original cli flag
-      process.argv.push('verbose')
-
-      const app = require('../roosevelt')({
-        ...config
-      }, valueFlagSchema)
-
-      assert.deepStrictEqual(app.expressApp.get('params').js.verbose, false)
-      done()
-    })
-
-    it('should set params based on a specified flag that carries a value', (t, done) => {
-      process.argv.push('--js-verbose') // the new cli flag
-      process.argv.push('verbose')
-
-      const app = require('../roosevelt')({
-        ...config
-      }, valueFlagSchema)
-
-      assert.deepStrictEqual(app.expressApp.get('params').js.verbose, true)
-      done()
-    })
-
-    it('should still honor the default flags when no schema is supplied', (t, done) => {
-      process.argv.push('--dev')
-
-      const app = require('../roosevelt')({
-        ...config
-      })
-
-      assert.deepStrictEqual(app.expressApp.get('params').mode, 'development')
-      done()
+    it('should add a flag to a param that has none, which outranks PORT', () => {
+      process.env.PORT = 20679
+      process.argv.push('--http-port', '20692')
+      assert.strictEqual(Number(paramsOf({}, portSchema).http.port), 20692)
     })
   })
 
   describe('overriding environment variables', () => {
-    const appConfig = {
-      appDir,
-      csrfProtection: false,
-      logging: {
-        methods: {
-          http: false,
-          info: false,
-          warn: false
-        }
-      },
-      http: {
-        port: 12345
-      }
-    }
+    const schema = { rooseveltConfig: { http: { port: { envVar: ['MY_APP_PORT'] } } } }
 
-    const schema = {
-      rooseveltConfig: {
-        csrfProtection: false,
-        http: {
-          port: {
-            envVar: ['HTTP_PORT_NEW']
-          }
-        }
-      }
-    }
-
-    // put back as they were, so a test that fails partway through cannot hand its environment to the next one
-    const envVars = ['HTTP_PORT', 'HTTP_PORT_NEW']
-    let savedEnv
-
-    before(() => {
-      savedEnv = Object.fromEntries(envVars.map(name => [name, process.env[name]]))
-    })
-
-    afterEach(() => {
-      for (const name of envVars) {
-        if (savedEnv[name] === undefined) delete process.env[name]
-        else process.env[name] = savedEnv[name]
-      }
-    })
-
-    it('should not set param value from default env var', () => {
+    it('should replace the environment variables of a param', () => {
       process.env.HTTP_PORT = 20678
+      assert.strictEqual(paramsOf({ http: { port: 12345 } }, schema).http.port, 12345)
 
-      const app = require('../roosevelt')(appConfig, schema)
-      assert.strictEqual(app.expressApp.get('params').http.port, 12345)
+      process.env.MY_APP_PORT = 20693
+      assert.strictEqual(paramsOf({ http: { port: 12345 } }, schema).http.port, 20693)
     })
 
-    it('should get param value from specified env var', () => {
-      process.env.HTTP_PORT_NEW = 20678
-
-      const app = require('../roosevelt')(appConfig, schema)
-      assert.strictEqual(app.expressApp.get('params').http.port, 20678)
+    it('should let the new one outrank PORT and NODE_PORT', () => {
+      process.env.MY_APP_PORT = 20693
+      process.env.NODE_PORT = 20680
+      process.env.PORT = 20679
+      assert.strictEqual(paramsOf({}, schema).http.port, 20693)
     })
   })
 })

@@ -2,7 +2,7 @@ const { describe, it, after, beforeEach } = require('node:test')
 const captureLogs = require('./util/captureLogs')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const roosevelt = require('../roosevelt')
 
@@ -27,25 +27,22 @@ describe('controllers bundler', () => {
     htmlValidator: { enable: false }
   }
 
-  // a controller with no decorator comment on its first line
   const plainController = `module.exports = (router, app) => {
   router.get('/plain', (req, res) => res.send('plain'))
 }
 `
 
-  // writes a controller file, optionally prefixed with a decorator comment
+  // writes a controller, with a comment on its first line if there is one
   function writeController (name, decorator) {
     const file = path.join(controllersDir, name)
     fs.ensureDirSync(path.dirname(file))
     fs.writeFileSync(file, decorator ? `${decorator}\n${plainController}` : plainController)
   }
 
-  // reads a generated bundle, or returns null when it was not generated
-  //
-  // clientControllers.output is resolved relative to the build folder, so bundles land in .build/js by default
+  // reads a bundle, or returns null if there is none
   function readBundle (bundleName) {
     const file = path.join(appDir, '.build/js', bundleName)
-    return fs.pathExistsSync(file) ? fs.readFileSync(file, 'utf8') : null
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null
   }
 
   beforeEach(() => {
@@ -66,9 +63,6 @@ describe('controllers bundler', () => {
   })
 
   it('should name the bundle after controllers rather than views when nothing says otherwise', () => {
-    // every other test in this file passes defaultBundle explicitly, so nothing was reading the default itself
-    //
-    // it shares an output folder with the views bundler, whose default is views.js, so the two would land on the same file
     const params = roosevelt({ ...appConfig, makeBuildArtifacts: false }).expressApp.get('params')
 
     assert.strictEqual(params.clientControllers.defaultBundle, 'controllers.js')
@@ -90,7 +84,7 @@ describe('controllers bundler', () => {
     const app = roosevelt({ ...appConfig, incrementalBuilds: false, clientControllers: { enable: true, allowlist: { 'chosen.js': ['a.js'] } } })
     await app.initServer()
 
-    // what a rebuild does, after the comment has been taken off the controller
+    // rebuild it without the comment
     writeController('b.js')
     await require('../lib/controllersBundler')(app.expressApp)
     await require('../lib/controllersBundler')(app.expressApp)
@@ -210,23 +204,18 @@ describe('controllers bundler', () => {
   it('should log an error when a bundle cannot be built', async () => {
     writeController('a.js')
 
-    // make the bundle impossible to write by occupying its destination with a directory
-    fs.ensureDirSync(path.join(appDir, '.build/js', 'controllers.js'))
+    // a file cannot be written where there is a folder
+    const bundle = path.join(appDir, '.build/js/controllers.js')
+    fs.ensureDirSync(bundle)
 
-    // the logger is not attached to the app until initServer runs, so the error is captured off the console instead
-    let captured = ''
     captureLogs.start()
+    await roosevelt({
+      ...appConfig,
+      logging: { methods: { http: false, info: false, warn: false, verbose: false } },
+      clientControllers: { enable: true, exposeAll: true, defaultBundle: 'controllers.js' }
+    }).initServer()
+    const captured = captureLogs.stop()
 
-    try {
-      await roosevelt({
-        ...appConfig,
-        logging: { methods: { http: false, info: false, warn: false, verbose: false } },
-        clientControllers: { enable: true, exposeAll: true, defaultBundle: 'controllers.js' }
-      }).initServer()
-    } finally {
-      captured = captureLogs.stop()
-    }
-
-    assert.ok(captured.includes('Failed to create controller bundle'), `expected a failure to be logged, got: ${JSON.stringify(captured.slice(0, 400))}`)
+    assert.ok(captured.includes(`Failed to create controller bundle ${bundle}`), `expected a failure to be logged, got: ${captured}`)
   })
 })
