@@ -1,6 +1,6 @@
 const { describe, it, before, after } = require('node:test')
 
-const axios = require('axios')
+const httpRequest = require('./util/httpRequest')
 const request = require('supertest')
 const roosevelt = require('../roosevelt')
 const express = require('express')
@@ -8,11 +8,9 @@ const assert = require('assert')
 const { rmSync } = require('fs')
 const path = require('path')
 const closeSessionStores = require('./util/closeSessionStores')
-
-// build artifacts are written here rather than to the test directory itself, since roosevelt otherwise defaults appDir to the directory of the requiring module
 const appDir = path.join(__dirname, 'app/csrfProtection')
 
-// a page that hands out a token, and the session cookie that token belongs to, since supertest does not keep cookies across requests
+// gets a token and the cookie of the session it is for
 async function getTokenAndCookie (app) {
   const res = await request(app).get('/').expect(200)
   const csrfToken = res.body.csrfToken
@@ -24,32 +22,24 @@ async function getTokenAndCookie (app) {
 }
 
 describe('CSRF', () => {
-  // every app in this file opens the same sqlite file, and windows will not remove the folder while any of them still holds it
   const startedApps = []
 
-  // wipe out the test app directory even if a test or hook fails partway through
   after(() => {
     closeSessionStores(startedApps)
     rmSync(appDir, { recursive: true, force: true })
   })
 
   describe('CSRF protection enabled', () => {
-    // open up testing context
     const context = {}
 
     before(async () => {
       const app = express()
       app.post('/attack', async (req, res) => {
-        try {
-          await axios.post(`http://localhost:${context.app.get('params').http.port}/protected`)
-          res.sendStatus(200)
-        } catch (err) {
-          res.sendStatus(err.response?.status || 500)
-        }
+        const { status } = await httpRequest(`http://localhost:${context.app.get('params').http.port}/protected`, { method: 'POST' })
+        res.sendStatus(status)
       })
       context.attackingApp = app
 
-      // spin up the roosevelt app
       const rooseveltApp = roosevelt({
         mode: 'development',
         appDir,
@@ -98,14 +88,11 @@ describe('CSRF', () => {
     })
 
     after(async () => {
-      // the server goes down first, then the session store lets go of its sqlite file, because windows will not remove a folder while anything still holds a file inside it
       await context.instance.stopServer({ persistProcess: true })
-      closeSessionStores(context.app)
       rmSync(appDir, { recursive: true, force: true })
     })
 
     it('should reject CSRF attacks', async () => {
-      // a route on the attacking app that makes a POST against the CSRF app, and answers with whatever status that POST got
       const res = await request(context.attackingApp).post('/attack')
 
       assert.strictEqual(res.status, 403)
@@ -124,7 +111,6 @@ describe('CSRF', () => {
     })
 
     it('should not allow a POST with the wrong token for its session', async () => {
-      // the session is real, so the 403 below can only come from the token being wrong rather than from there being no session to check it against
       const { csrfToken, cookie } = await getTokenAndCookie(context.app)
 
       const res = await request(context.app)
@@ -134,7 +120,7 @@ describe('CSRF', () => {
         .expect(403)
       assert.notDeepStrictEqual(res.body, { message: 'protected' })
 
-      // and the same session with its own token gets through, which shows the session was usable all along
+      // the same session with the right token
       await request(context.app)
         .post('/protected')
         .set('X-CSRF-TOKEN', csrfToken)
@@ -177,24 +163,18 @@ describe('CSRF', () => {
   })
 
   describe('CSRF protection disabled', () => {
-    // open up testing context
     const context = {}
 
     before(async () => {
       const app = express()
 
       app.post('/attack', async (req, res) => {
-        try {
-          await axios.post(`http://localhost:${context.app.get('params').http.port}/unprotected`)
-          res.sendStatus(200)
-        } catch (err) {
-          res.sendStatus(err.response?.status || 500)
-        }
+        const { status } = await httpRequest(`http://localhost:${context.app.get('params').http.port}/unprotected`, { method: 'POST' })
+        res.sendStatus(status)
       })
 
       context.attackingApp = app
 
-      // spin up the roosevelt app
       const rooseveltApp = roosevelt({
         mode: 'development',
         appDir,
@@ -232,16 +212,13 @@ describe('CSRF', () => {
 
       await rooseveltApp.startServer()
 
-      // bind app to test context
       context.app = rooseveltApp.expressApp
       context.instance = rooseveltApp
       startedApps.push(rooseveltApp.expressApp)
     })
 
     after(async () => {
-      // stop the server, then let go of the sqlite file so the folder can be removed on windows too
       await context.instance.stopServer({ persistProcess: true })
-      closeSessionStores(context.app)
     })
 
     it('should allow a CSRF attack', async () => {
@@ -263,11 +240,9 @@ describe('CSRF', () => {
   })
 
   describe('CSRF exempted routes', () => {
-    // open up testing context
     const context = {}
 
     before(async () => {
-      // spin up the roosevelt app
       const rooseveltApp = roosevelt({
         mode: 'development',
         appDir,
@@ -334,34 +309,27 @@ describe('CSRF', () => {
     })
 
     after(async () => {
-      // the server goes down first, then the session store lets go of its sqlite file, because windows will not remove a folder while anything still holds a file inside it
       await context.instance.stopServer({ persistProcess: true })
-      closeSessionStores(context.app)
       rmSync(appDir, { recursive: true, force: true })
     })
 
     it('should not require a token on exempted routes', async () => {
-      // test the '/test' exemption
       let res = await request(context.app).post('/test').expect(200)
       assert.strictEqual(res.text, '/test response')
 
-      // test the 'test/*' exemption
       res = await request(context.app).post('/test/foo').expect(200)
       assert.strictEqual(res.text, '/test/foo response')
     })
 
     it('should not require a token on exempted routes with the glob format', async () => {
-      // test the '*-example' exemption
       let res = await request(context.app).post('/some-example').expect(200)
       assert.strictEqual(res.text, '/some-example response')
 
-      // try the '*-example' exemption on a different route
       res = await request(context.app).post('/another-example').expect(200)
       assert.strictEqual(res.text, '/another-example response')
     })
 
     it('should not require a token on an exempted route called with a query string', async () => {
-      // callers such as webhooks often add a signature or the like to the url, which should not stop the route from matching its exemption
       let res = await request(context.app).post('/test?sig=1').expect(200)
       assert.strictEqual(res.text, '/test response')
 
@@ -374,10 +342,8 @@ describe('CSRF', () => {
     })
 
     it('should still protect routes not included in the exemptions', async () => {
-      // first we attempt to post without the token
       await request(context.app).post('/protected').expect(403)
 
-      // then we get the token and attach it to headers to make a valid request
       const { csrfToken, cookie } = await getTokenAndCookie(context.app)
 
       const res = await request(context.app)

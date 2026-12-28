@@ -1,18 +1,16 @@
 const { describe, it, after, beforeEach } = require('node:test')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const roosevelt = require('../roosevelt')
+const buildStatics = require('../lib/buildStatics')
 const walk = require('../lib/tools/walkFiles')
 
-// a file roosevelt built from a source that has since been deleted used to be left behind, and went on being served
-//
-// these check that such a file is removed, and that roosevelt only ever removes files it wrote itself
 describe('outputs of deleted sources', () => {
   const appDir = path.join(__dirname, 'app/staleOutputs')
   const publicDir = path.join(appDir, 'public')
-  const otherDir = path.join(__dirname, 'app/staleOutputsCopy') // where the tests put a copy of the app, or a symlink to it
+  const otherDir = path.join(__dirname, 'app/staleOutputsCopy') // a copy of the app, or a symlink to it
 
   function config (overrides = {}) {
     return {
@@ -37,7 +35,8 @@ describe('outputs of deleted sources', () => {
   const build = overrides => roosevelt(config(overrides)).initServer()
   const write = (file, contents) => fs.outputFileSync(path.join(appDir, file), contents)
   const remove = file => fs.removeSync(path.join(appDir, file))
-  const exists = file => fs.pathExistsSync(path.join(appDir, file))
+  const exists = file => fs.existsSync(path.join(appDir, file))
+  const read = file => fs.readFileSync(path.join(appDir, file), 'utf8')
 
   beforeEach(() => {
     fs.rmSync(otherDir, { recursive: true, force: true })
@@ -87,7 +86,7 @@ describe('outputs of deleted sources', () => {
     const cache = fs.readJsonSync(cacheFile)
     const renamed = Object.entries(cache.artifacts).map(([key, entry]) => key.startsWith('copy:') ? [key.slice(key.lastIndexOf(path.join(appDir, 'public'))), entry] : [key, entry])
     assert.ok(renamed.some(([key]) => key === path.join(appDir, 'public/nested')), 'the test did not find an entry to rename')
-    fs.writeJsonSync(cacheFile, { artifacts: Object.fromEntries(renamed), fingerprint: 'an older version' }) // such a version did not note the app's folder in the cache either
+    fs.outputJsonSync(cacheFile, { artifacts: Object.fromEntries(renamed), fingerprint: 'an older version' })
 
     remove('source/nested/gone.txt')
     await build()
@@ -107,6 +106,58 @@ describe('outputs of deleted sources', () => {
 
     assert.strictEqual(exists('public/gone.html'), false, 'the page of the deleted source should have been removed')
     assert.ok(exists('public/index.html'), 'a page whose source still exists should be kept')
+  })
+
+  it('should remove a page that was added or edited while the app was running, then deleted', async () => {
+    const app = roosevelt(config())
+    await app.initServer()
+    write('statics/pages/added.html', '<p>added</p>')
+    write('statics/pages/gone.html', '<p>gone, edited</p>')
+    await buildStatics(app.expressApp, { pages: ['added.html', 'gone.html'] })
+    for (const page of ['added', 'gone']) assert.ok(exists(`public/${page}.html`), `${page}.html should have been built`)
+
+    for (const page of ['added', 'gone']) remove(`statics/pages/${page}.html`)
+    await buildStatics(app.expressApp)
+    for (const page of ['added', 'gone']) assert.strictEqual(exists(`public/${page}.html`), false, `${page}.html should have been removed`)
+    assert.ok(exists('public/index.html'), 'the other page should be kept')
+  })
+
+  it('should remove a page that was first built alongside one that failed', async () => {
+    write('statics/pages/broken.js', 'module.exports = () => { throw new Error("broken") }\n')
+    write('statics/pages/broken.html', '<p>broken</p>')
+    await build()
+    assert.ok(exists('public/gone.html'), 'the other pages should have been built')
+
+    remove('statics/pages/broken.js')
+    remove('statics/pages/gone.html')
+    await build()
+    assert.ok(exists('public/broken.html'), 'the page should be built once it works')
+    assert.strictEqual(exists('public/gone.html'), false, 'the output of the deleted page should have been removed')
+  })
+
+  it('should keep the pages while their view engine cannot be loaded', async () => {
+    await build()
+    for (const viewEngine of ['html: engine-that-is-not-installed', 'html teddy']) {
+      await build({ viewEngine })
+      for (const page of ['index', 'gone']) assert.ok(exists(`public/${page}.html`), `${page}.html should have been kept when viewEngine is "${viewEngine}"`)
+    }
+
+    remove('statics/pages/gone.html')
+    await build()
+    assert.ok(exists('public/index.html'))
+    assert.strictEqual(exists('public/gone.html'), false, 'the output of the page deleted in the meantime should have been removed once the engine loaded')
+  })
+
+  it('should build a page again when an edit made while the app was running was undone before the next start', async () => {
+    const app = roosevelt(config())
+    await app.initServer()
+    write('statics/pages/index.html', '<p>edited</p>')
+    await buildStatics(app.expressApp, { pages: ['index.html'] })
+    assert.strictEqual(read('public/index.html'), '<p>edited</p>')
+
+    write('statics/pages/index.html', '<p>index</p>')
+    await build()
+    assert.strictEqual(read('public/index.html'), '<p>index</p>')
   })
 
   it('should remove the css of a stylesheet that was deleted', async () => {
@@ -222,10 +273,9 @@ describe('outputs of deleted sources', () => {
     assert.ok(exists('../staleOutputsCopy/nested/keep.txt'), 'the copy of a file that still exists should be kept')
   })
 
-  // the cache lists files by their full paths, and copying an app's folder copies the cache in its build folder too
   for (const version of ['this version', 'a version that did not note which folder it was for']) {
     it(`should not remove files of the app that this one was copied from, going by a cache made by ${version}`, async () => {
-      const contents = () => Object.fromEntries(walk.sync(appDir).map(file => [file, fs.readFileSync(file, 'utf8')]))
+      const contents = () => Object.fromEntries(walk(appDir).map(file => [file, fs.readFileSync(file, 'utf8')]))
       await build()
       const original = contents()
       assert.ok(Object.keys(original).includes(path.join(publicDir, 'css/gone.css')), 'the first build should have compiled the stylesheet')
@@ -234,7 +284,7 @@ describe('outputs of deleted sources', () => {
       if (version !== 'this version') {
         const cacheFile = path.join(otherDir, '.build/buildCache.json')
         const { fingerprint, artifacts } = fs.readJsonSync(cacheFile)
-        fs.writeJsonSync(cacheFile, { fingerprint, artifacts })
+        fs.outputJsonSync(cacheFile, { fingerprint, artifacts })
       }
       fs.removeSync(path.join(otherDir, 'statics/css/gone.less'))
       write('../staleOutputsCopy/statics/css/main.less', '.fromTheCopy { color: green; }\n')
@@ -247,12 +297,12 @@ describe('outputs of deleted sources', () => {
 
   it('should keep what it has just built when the app is started from another path to the same folder', async () => {
     await build()
-    const built = walk.sync(publicDir)
-    fs.ensureSymlinkSync(appDir, otherDir, 'junction')
+    const built = walk(publicDir)
+    fs.symlinkSync(appDir, otherDir, 'junction')
 
     for (const dir of [otherDir, appDir]) {
       await build({ appDir: dir })
-      assert.deepStrictEqual(walk.sync(publicDir), built, `starting the app from ${dir} should not have removed anything`)
+      assert.deepStrictEqual(walk(publicDir), built, `starting the app from ${dir} should not have removed anything`)
     }
   })
 

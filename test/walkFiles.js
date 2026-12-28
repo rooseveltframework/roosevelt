@@ -1,7 +1,7 @@
 const { describe, it, beforeEach, after } = require('node:test')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const walkFiles = require('../lib/tools/walkFiles')
 const roosevelt = require('../roosevelt')
@@ -26,12 +26,8 @@ describe('listing the files in a directory', () => {
   const write = file => fs.outputFileSync(path.join(appDir, file), file)
   const symlink = (target, file) => fs.symlinkSync(target, path.join(appDir, file))
 
-  // what is listed, relative to the directory, both ways of asking for it
-  async function list () {
-    const files = await walkFiles(listed)
-    assert.deepStrictEqual(walkFiles.sync(listed), files)
-    return files.map(file => path.relative(listed, file).split(path.sep).join('/'))
-  }
+  // the files listed, relative to the directory
+  const list = options => walkFiles(listed, options).map(file => path.relative(listed, file).split(path.sep).join('/'))
 
   beforeEach(() => {
     fs.rmSync(appDir, { recursive: true, force: true })
@@ -44,36 +40,40 @@ describe('listing the files in a directory', () => {
     fs.rmSync(appDir, { recursive: true, force: true })
   })
 
-  it('should list the files in every directory below it, in order, and no directories', async () => {
+  it('should list the files in every directory below it, in order, and no directories', () => {
     fs.ensureDirSync(path.join(listed, 'empty'))
 
-    assert.deepStrictEqual(await list(), ['a.txt', 'b.txt', 'nested/deeper/c.txt'])
+    assert.deepStrictEqual(list(), ['a.txt', 'b.txt', 'nested/deeper/c.txt'])
   })
 
-  it('should list what is in a directory a symlink leads to, everywhere there is one, rather than the symlink', noSymlinks, async () => {
+  it('should list nothing when there is no directory', () => {
+    assert.deepStrictEqual(walkFiles(path.join(appDir, 'missing')), [])
+  })
+
+  it('should list what is in a directory a symlink leads to, everywhere there is one, rather than the symlink', noSymlinks, () => {
     write('elsewhere/d.txt')
     symlink('../elsewhere', 'listed/linked')
     symlink('../../elsewhere', 'listed/nested/linked')
     symlink('../elsewhere/d.txt', 'listed/file.txt')
 
-    assert.deepStrictEqual(await list(), ['a.txt', 'b.txt', 'file.txt', 'linked/d.txt', 'nested/deeper/c.txt', 'nested/linked/d.txt'])
+    assert.deepStrictEqual(list(), ['a.txt', 'b.txt', 'file.txt', 'linked/d.txt', 'nested/deeper/c.txt', 'nested/linked/d.txt'])
+    assert.deepStrictEqual(list({ followSymlinks: false }), ['a.txt', 'b.txt', 'file.txt', 'linked', 'nested/deeper/c.txt', 'nested/linked'])
   })
 
-  it('should not follow a symlink that leads back to a directory it is in', noSymlinks, async () => {
+  it('should not follow a symlink that leads back to a directory it is in', noSymlinks, () => {
     symlink('..', 'listed/nested/around')
     symlink('.', 'listed/self')
 
-    assert.deepStrictEqual(await list(), ['a.txt', 'b.txt', 'nested/deeper/c.txt'])
+    assert.deepStrictEqual(list(), ['a.txt', 'b.txt', 'nested/deeper/c.txt'])
   })
 
-  it('should list a symlink that leads nowhere, so that it can be reported', noSymlinks, async () => {
+  it('should list a symlink that leads nowhere, so that it can be reported', noSymlinks, () => {
     symlink('nowhere.txt', 'listed/broken.txt')
     symlink('loop.txt', 'listed/loop.txt')
 
-    assert.deepStrictEqual(await list(), ['a.txt', 'b.txt', 'broken.txt', 'loop.txt', 'nested/deeper/c.txt'])
+    assert.deepStrictEqual(list(), ['a.txt', 'b.txt', 'broken.txt', 'loop.txt', 'nested/deeper/c.txt'])
   })
 
-  // the symlink itself used to be taken for a page and a stylesheet that could not be read, which was reported as an error on every start, and which an unexpected error in the output of a test makes this fail for
   it('should build the pages and css in a directory that is a symlink without reporting an error', noSymlinks, async () => {
     fs.outputFileSync(path.join(appDir, 'shared/pages/page.html'), '<p>a page</p>')
     fs.outputFileSync(path.join(appDir, 'shared/css/styles.less'), 'p { color: red; }')
@@ -88,7 +88,6 @@ describe('listing the files in a directory', () => {
     assert.match(fs.readFileSync(path.join(appDir, 'public/css/linked/styles.css'), 'utf8'), /color:\s*red/)
   })
 
-  // these are the folders that are gone through when an app starts in production mode, any of which used to stop it from starting in bun
   it('should start an app with symlinks that lead back to the folder they are in', noSymlinks, async () => {
     for (const folder of ['mvc/controllers', 'mvc/models', 'mvc/views', 'statics/pages', 'statics/css', 'statics/js', 'public']) {
       fs.ensureDirSync(path.join(appDir, folder))
@@ -99,6 +98,6 @@ describe('listing the files in a directory', () => {
     const app = roosevelt({ ...appConfig, clientModels: { enable: true }, clientViews: { enable: true }, clientControllers: { enable: true } })
     await app.initServer()
 
-    assert.deepStrictEqual(app.expressApp.get('routes').map(({ path }) => path).filter(path => path === '/page'), ['/page'])
+    assert.strictEqual(app.expressApp.get('router').stack.filter(({ route }) => route?.path === '/page').length, 1)
   })
 })

@@ -1,16 +1,13 @@
 const { describe, it, before, after, afterEach } = require('node:test')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const https = require('https')
 const path = require('path')
 const { X509Certificate } = require('crypto')
 const roosevelt = require('../roosevelt')
 const generateTestCerts = require('./util/generateTestCerts')
 
-// these start real servers and connect to them, rather than replacing node's http and https modules and looking at what they were called with
-//
-// a replaced module only shows that an option was handed over, not that a server can use it, and bun does not let its built in modules be replaced that way at all
 describe('HTTPS', () => {
   const appDir = path.join(__dirname, 'app/httpsTests')
   const httpPort = 30500
@@ -20,7 +17,7 @@ describe('HTTPS', () => {
   let app
 
   before(async () => {
-    await generateTestCerts(appDir, 'secrets')
+    await generateTestCerts(secret(''))
     for (const name of ['clientA', 'clientB', 'clientC', 'stranger']) {
       const { cert, key } = await generateTestCerts.generateCert(name)
       fs.writeFileSync(secret(`${name}.pem`), cert)
@@ -59,9 +56,7 @@ describe('HTTPS', () => {
 
   const startHttps = options => start({ https: { enable: true, port: httpsPort, options } })
 
-  // requests the page over https, handing back what it says and the certificate the server showed
-  //
-  // the certificate is self signed, so it is checked by the tests rather than by the connection
+  // requests the page over https, and returns what it says and the fingerprint of the server's certificate, which is self signed
   function get (options) {
     return new Promise((resolve, reject) => {
       https.get({ host: '127.0.0.1', port: httpsPort, path: '/hello', rejectUnauthorized: false, agent: false, ...options }, res => {
@@ -118,7 +113,7 @@ describe('HTTPS', () => {
       await assertServesTestCert()
     })
 
-    // certbot keeps every cert it was ever issued, and has a symlink to whichever is the current one
+    // certbot makes a symlink to the current certificate
     it('should start a https server using a cert and key that are symlinks to the real files', { skip: process.platform === 'win32' && 'windows only lets some users make symlinks to files' }, async () => {
       for (const name of ['cert', 'key']) fs.symlinkSync(secret(`${name}.pem`), secret(`${name}Link.pem`))
       await startHttps({ cert: 'certLink.pem', key: 'keyLink.pem' })
@@ -149,11 +144,11 @@ describe('HTTPS', () => {
 
     it('should reject with a clear error when the passphrase is wrong', async () => {
       await assert.rejects(startHttps({ pfx: 'cert.p12', passphrase: 'wrong' }), /Cannot start HTTPS server because the HTTPS options could not be used/)
-      app = undefined // it never started, so there is nothing to stop
+      app = undefined
     })
   })
 
-  // the ca param is which authorities a client's certificate can be signed by, so what shows it was used is which clients are let in
+  // the ca param lists the authorities that can sign a client's certificate
   describe('ca param', () => {
     const startWithCa = ca => startHttps({ cert: 'cert.pem', key: 'key.pem', requestCert: true, rejectUnauthorized: true, ca })
     const getAs = client => get({ cert: read(`${client}.pem`), key: read(`${client}Key.pem`) })

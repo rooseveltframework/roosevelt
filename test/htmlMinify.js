@@ -2,7 +2,7 @@ const { describe, it, beforeEach, afterEach } = require('node:test')
 
 const assert = require('assert')
 const path = require('path')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const { minify } = require('html-minifier-terser')
 const request = require('supertest')
 const roosevelt = require('../roosevelt')
@@ -26,7 +26,6 @@ describe('HTML minification', () => {
     },
     makeBuildArtifacts: true,
     viewEngine: 'html:teddy',
-    hostPublic: false, // this line gives us free coverage of an unrelated warning
     html: {
       minifier: {
         enable: true,
@@ -43,7 +42,6 @@ describe('HTML minification', () => {
   }
   let app
 
-  // generate test app directory structure
   beforeEach(() => {
     fs.ensureDirSync(path.join(appDir, 'mvc'))
     fs.copySync(path.join(__dirname, './util/mvc/controllers/htmlMinifier.js'), path.join(appDir, 'mvc/controllers/htmlMinifier.js'))
@@ -51,14 +49,13 @@ describe('HTML minification', () => {
     fs.copySync(path.join(__dirname, './util/mvc/views/teddyTest.html'), path.join(appDir, 'mvc/views/teddyTest.html'))
   })
 
-  // wipe out test app after each test
   afterEach(async () => {
     if (app) await app.stopServer({ persistProcess: true })
     app = undefined
     fs.rmSync(appDir, { recursive: true, force: true })
   })
 
-  // starts the app and hands back the express app supertest requests are made against
+  // starts the app and returns its express app
   async function start (config = appConfig) {
     app = roosevelt(config)
     await app.startServer()
@@ -82,7 +79,7 @@ describe('HTML minification', () => {
   it('should hand a failed render to the error page rather than sending the error to the visitor', async () => {
     const res = await request(await start({
       ...appConfig,
-      logging: { methods: { ...appConfig.logging.methods, error: false } } // the failed render is logged, and that is expected here
+      logging: { methods: { ...appConfig.logging.methods, error: false } }
     })).get('/missingView').expect(500)
     assert.ok(res.text.includes('Internal Server Error'), `the visitor was sent something other than the error page: ${res.text.slice(0, 200)}`)
   })
@@ -93,46 +90,38 @@ describe('HTML minification', () => {
   })
 
   it('should not minify HTML when "html.minifier.enable" param is set to false', async () => {
-    // copy root config and disable HTML minifier
-    const config = JSON.parse(JSON.stringify(appConfig))
+    const config = structuredClone(appConfig)
     config.html.minifier.enable = false
     const res = await request(await start(config)).get('/minify').expect(200)
     assert.ok(!await isMinified(res))
   })
 
   it('should not minify HTML when "minify" param is set to false', async () => {
-    // copy root config and disable HTML minifier
-    const config = JSON.parse(JSON.stringify(appConfig))
+    const config = structuredClone(appConfig)
     config.minify = false
     const res = await request(await start(config)).get('/minify').expect(200)
     assert.ok(!await isMinified(res))
   })
 
   it('should not minify HTML when requesting exceptionRoutes (string format)', async () => {
-    // copy root config and set exceptionRoutes as string
-    const config = JSON.parse(JSON.stringify(appConfig))
+    const config = structuredClone(appConfig)
     config.html.minifier.exceptionRoutes = '/minify'
     const expressApp = await start(config)
     assert.ok(!await isMinified(await request(expressApp).get('/minify').expect(200)))
     assert.ok(!await isMinified(await request(expressApp).get('/minify?with=query').expect(200)), 'the query string should not stop a route matching')
-
-    // ensure minification is only disabled on the exceptionRoutes by testing another URL
     assert.ok(await isMinified(await request(expressApp).get('/anotherRoute').expect(200)))
   })
 
   it('should not minify HTML when requesting exceptionRoutes (array format)', async () => {
-    // copy root config and set exceptionRoutes as array
-    const config = JSON.parse(JSON.stringify(appConfig))
+    const config = structuredClone(appConfig)
     config.html.minifier.exceptionRoutes = ['/minify']
     const expressApp = await start(config)
     assert.ok(!await isMinified(await request(expressApp).get('/minify').expect(200)))
-
-    // ensure minification is only disabled on the exceptionRoutes by testing another URL
     assert.ok(await isMinified(await request(expressApp).get('/anotherRoute').expect(200)))
   })
 
   it('should skip every route in exceptionRoutes rather than only the last one', async () => {
-    const config = JSON.parse(JSON.stringify(appConfig))
+    const config = structuredClone(appConfig)
     config.html.minifier.exceptionRoutes = ['/minify', '/another*']
     const expressApp = await start(config)
     assert.ok(!await isMinified(await request(expressApp).get('/minify').expect(200)), 'the first entry should be skipped too')
@@ -141,8 +130,7 @@ describe('HTML minification', () => {
   })
 
   it('should match exceptionRoutes against the whole path rather than any part of it', async () => {
-    // each entry used to be an unanchored regular expression, so /minify also skipped any url with /minify anywhere in it
-    const config = JSON.parse(JSON.stringify(appConfig))
+    const config = structuredClone(appConfig)
     config.html.minifier.exceptionRoutes = ['/callback']
     const expressApp = await start(config)
     assert.ok(await isMinified(await request(expressApp).get('/callbackRoute').expect(200)))

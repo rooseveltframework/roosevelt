@@ -140,15 +140,15 @@ You can also generate static files from templates and models as well.
 
 Templates for static pages go in your statics folder (`staticsRoot`) under the HTML source path (`html.sourcePath`), which is `statics/pages` by default.
 
-Data models for the templates will be merged from different possible locations to source them from in the following order of precedence:
+Data models for the templates are merged from the following locations, each of which overrides the ones before it:
 
-1. `*` model in `htmlModels`.
-2. File-level override in `htmlModels`.
-3. Model file.
+1. The `*` model in `html.models`.
+2. The page's model file.
+3. The page's own model in `html.models`.
 
 ### Setting static page models
 
-To declare a global model in `htmlModels`, use the `*` character:
+To declare a global model in `html.models`, use the `*` character:
 
 ```javascript
 // build.js
@@ -165,7 +165,7 @@ To declare a global model in `htmlModels`, use the `*` character:
 })()
 ```
 
-To declare a model for a specific file in `htmlModels`:
+To declare a model for a specific page in `html.models`:
 
 ```javascript
 // build.js

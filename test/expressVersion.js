@@ -1,7 +1,7 @@
 const { describe, it, before, after } = require('node:test')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const request = require('supertest')
 const roosevelt = require('../roosevelt')
@@ -36,9 +36,6 @@ describe('express version support', () => {
     assert.strictEqual(expressVersion(appDir), installedMajor)
   })
 
-  // the app above has no node_modules of its own, so it falls back to the express roosevelt can see, which is the same copy the test reads, and a version read from roosevelt's own express would pass just as well
-  //
-  // so this app installs an express of its own, with a major version nothing else has, which is only ever seen if the app's copy is the one being read
   describe('when the app has an express of its own', () => {
     const ownExpressApp = path.join(appDir, 'ownExpress')
 
@@ -47,7 +44,7 @@ describe('express version support', () => {
       const fixture = path.join(ownExpressApp, 'node_modules/express')
       fs.outputJsonSync(path.join(fixture, 'package.json'), { name: 'express', version: '99.0.0', main: 'index.js' })
 
-      // a stand in that marks the apps it makes, so a test can tell which copy built one, and borrows everything else from the real thing so roosevelt can still use it
+      // the real express, but with a property on each app it makes
       fs.outputFileSync(path.join(fixture, 'index.js'), [
         `const real = require(${JSON.stringify(realExpress)})`,
         'function express () {',
@@ -87,7 +84,7 @@ describe('express version support', () => {
   it('should build the app out of the express the user installed', async () => {
     const expressApp = await startApp()
 
-    // express 4 keeps the `del` alias for `delete`, express 5 dropped it, so it tells the two apart without reading a version
+    // only express 4 has an alias of delete named del
     if (installedMajor === 4) assert.strictEqual(typeof expressApp.del, 'function', 'an express 4 app should still have the del alias')
     else assert.strictEqual(typeof expressApp.del, 'undefined', 'an express 5 app should not have the del alias')
   })
@@ -99,9 +96,6 @@ describe('express version support', () => {
   })
 
   it('should serve roosevelt\'s own 404 page for unmatched routes on the installed express', async () => {
-    // express answers an unmatched route with a bare 404 of its own, so the status alone proves nothing
-    //
-    // roosevelt's catch all is spelled differently in express 4 and 5, and picking the wrong one means express answers instead of roosevelt
     const expressApp = await startApp()
 
     const response = await request(expressApp).get('/no/such/route')

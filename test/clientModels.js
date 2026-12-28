@@ -1,24 +1,11 @@
 const { describe, it, after, beforeEach } = require('node:test')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const roosevelt = require('../roosevelt')
-const captureLogsUtil = require('./util/captureLogs')
+const captureLogs = require('./util/captureLogs')
 
-// runs a build with roosevelt's console output collected, so a warning can be asserted on
-async function captureLogs (run) {
-  captureLogsUtil.start()
-  let captured = ''
-  try {
-    await run()
-  } finally {
-    captured = captureLogsUtil.stop()
-  }
-  return captured
-}
-
-// the front end counterparts roosevelt writes for the models the server has, so an isomorphic controller can require the same model name on both sides without the app writing a fetch by hand for every one of them
 describe('client models', () => {
   const appDir = path.join(__dirname, 'app/clientModels')
   const generated = path.join(appDir, '.build/js/models')
@@ -42,7 +29,7 @@ describe('client models', () => {
     await roosevelt({ ...appConfig, clientModels }).initServer()
   }
 
-  const wrote = name => fs.pathExistsSync(path.join(generated, name))
+  const wrote = name => fs.existsSync(path.join(generated, name))
   const read = name => fs.readFileSync(path.join(generated, name), 'utf8')
 
   beforeEach(() => {
@@ -59,7 +46,7 @@ describe('client models', () => {
 
     await build(undefined)
 
-    assert.strictEqual(fs.pathExistsSync(generated), false, 'the feature is off by default')
+    assert.strictEqual(fs.existsSync(generated), false, 'the feature is off by default')
   })
 
   it('should write a front end model for each model the server has', async () => {
@@ -130,7 +117,7 @@ describe('client models', () => {
   })
 
   it('should write into the build folder rather than over an app\'s own front end model', async () => {
-    // every bundler searches the js source path before the build folder, so an app that writes its own is the one that gets bundled; roosevelt never touches it
+    // bundlers look in the js source path before they look in the build folder
     writeModel('homepage.js')
     const ownModel = path.join(appDir, 'statics/js/models/homepage.js')
     fs.outputFileSync(ownModel, 'module.exports = async () => ({ mine: true })\n')
@@ -142,7 +129,6 @@ describe('client models', () => {
   })
 
   describe('the app\'s own _defaultModel', () => {
-    // roosevelt writes the rote per model files and nothing else; the one file worth reading belongs to the app
     function writeOwnDefaultModel () {
       fs.outputFileSync(path.join(appDir, 'statics/js/models/_defaultModel.js'), 'module.exports = async () => ({})\n')
     }
@@ -172,7 +158,6 @@ describe('client models', () => {
     })
 
     it('should tell the model which one it is standing in for, not just where to post', async () => {
-      // an implementation that is not http at all works from the name, so the name has to be part of what it is handed
       writeModel('admin/reports.js')
       writeOwnDefaultModel()
 
@@ -187,11 +172,13 @@ describe('client models', () => {
     it('should say so when the app has not written one yet, rather than leaving the bundler to fail', async () => {
       writeModel('homepage.js')
 
-      const captured = await captureLogs(() => roosevelt({
+      captureLogs.start()
+      await roosevelt({
         ...appConfig,
         logging: { methods: { http: false, info: false, warn: true, error: false, verbose: false } },
         clientModels: { enable: true, exposeAll: true }
-      }).initServer())
+      }).initServer()
+      const captured = captureLogs.stop()
 
       assert.match(captured, /_defaultModel\.js/, `expected the missing file to be named, got: ${captured}`)
       assert.ok(wrote('homepage.js'), 'and the models are still generated, since the app may be about to write it')

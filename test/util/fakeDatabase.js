@@ -1,4 +1,6 @@
-// a stand-in for postgresql or mysql, which answers the statements the database session stores make, keeping sessions in memory, so the stores can be tested without a database server. it hands results back the way the driver it is standing in for does: pg's { rows }, mysql2's [rows, fields], or mariadb's rows. a statement it does not know is an error, so a change to a store's sql has to be made here too
+// stands in for a postgresql or mysql database by keeping sessions in memory. it returns results the way the given driver does: pg's { rows }, mysql2's [rows, fields], or mariadb's rows
+//
+// it only knows the statements the session stores make. any other is an error
 module.exports = (driver = 'pg') => {
   const sessions = new Map()
   const answer = rows => driver === 'mysql2' ? [rows, []] : driver === 'mariadb' ? rows : { rows }
@@ -13,10 +15,10 @@ module.exports = (driver = 'pg') => {
       const s = sql.replace(/\s+/g, ' ').trim().replace(placeholders, '?')
       if (/^CREATE /.test(s)) return answer([])
       if (/^INSERT INTO \w+ \(sid, sess, expire, last_accessed\) VALUES \(\?, \?, \?, \?\) ON (CONFLICT \(sid\) DO UPDATE|DUPLICATE KEY UPDATE)/.test(s)) {
-        sessions.set(params[0], { sid: params[0], sess: params[1], expire: params[2], last_accessed: params[3] }) // kept as the text it was given, which mariadb hands back as it is
+        sessions.set(params[0], { sid: params[0], sess: params[1], expire: params[2], last_accessed: params[3] }) // sess is json text
         return answer([])
       }
-      const parsed = row => driver === 'mariadb' ? row.sess : JSON.parse(row.sess) // pg and mysql2 hand json back parsed
+      const parsed = row => driver === 'mariadb' ? row.sess : JSON.parse(row.sess) // the other drivers parse json columns
       if (/^SELECT sess FROM \w+ WHERE sid = \? AND expire > \?$/.test(s)) {
         const row = sessions.get(params[0])
         return answer(row && row.expire > params[1] ? [{ sess: parsed(row) }] : [])
@@ -30,7 +32,7 @@ module.exports = (driver = 'pg') => {
         if (row && row.expire > params[3]) Object.assign(row, { expire: params[0], last_accessed: params[1] })
         return answer([])
       }
-      if (/^SELECT COUNT\(\*\) AS count FROM \w+$/.test(s)) return answer([{ count: driver === 'pg' ? String(sessions.size) : BigInt(sessions.size) }]) // pg hands a count back as text, and the mysql drivers as a bigint
+      if (/^SELECT COUNT\(\*\) AS count FROM \w+$/.test(s)) return answer([{ count: driver === 'pg' ? String(sessions.size) : BigInt(sessions.size) }]) // pg returns a count as text, and the mysql drivers return a bigint
       if (/^DELETE FROM \w+ WHERE expire <= \?$/.test(s)) {
         for (const [sid, row] of sessions) if (row.expire <= params[0]) sessions.delete(sid)
         return answer([])

@@ -1,15 +1,14 @@
 const { describe, it, after, beforeEach } = require('node:test')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const less = require('less')
 const roosevelt = require('../roosevelt')
 
-// build artifacts are written here rather than to the test directory itself, since roosevelt otherwise defaults appDir to the directory of the requiring module
 const appDir = path.join(__dirname, 'app/incrementalBuilds')
 
-// counts how many times the css preprocessor actually ran, which is how these tests tell a skipped build from a rebuild that happened to produce identical output
+// count how many times less compiles a file
 let compiles = 0
 const realRender = less.render.bind(less)
 less.render = (...args) => {
@@ -20,36 +19,20 @@ less.render = (...args) => {
 const mainLess = '@import "_partial";\nbody { height: 100%; }\n'
 const partialLess = '.partial { color: red; }\n'
 
-function baseConfig (overrides = {}) {
-  return {
+// runs a build and returns how many files less compiled
+async function build (overrides) {
+  compiles = 0
+  await roosevelt({
     mode: 'production',
     appDir,
     makeBuildArtifacts: true,
     csrfProtection: false,
     expressSession: false,
     htmlValidator: { enable: false },
-    logging: {
-      methods: {
-        http: false,
-        info: false,
-        warn: false,
-        error: false
-      }
-    },
-    css: {
-      compiler: {
-        enable: true,
-        module: 'less'
-      }
-    },
+    logging: { methods: { http: false, info: false, warn: false, error: false } },
+    css: { compiler: { enable: true, module: 'less' } },
     ...overrides
-  }
-}
-
-// runs a build and reports how many times the preprocessor ran during it
-async function build (overrides) {
-  compiles = 0
-  await roosevelt(baseConfig(overrides)).initServer()
+  }).initServer()
   return compiles
 }
 
@@ -70,7 +53,7 @@ describe('incremental builds', () => {
 
   it('should write a build cache to the build folder', async () => {
     await build()
-    assert.strictEqual(fs.pathExistsSync(cacheFile), true)
+    assert.strictEqual(fs.existsSync(cacheFile), true)
   })
 
   it('should skip recompiling when nothing has changed', async () => {
@@ -96,7 +79,7 @@ describe('incremental builds', () => {
     await build()
     fs.removeSync(cssOut)
     assert.ok(await build() > 0)
-    assert.strictEqual(fs.pathExistsSync(cssOut), true)
+    assert.strictEqual(fs.existsSync(cssOut), true)
   })
 
   it('should rebuild when a build artifact is modified outside of roosevelt', async () => {
@@ -119,10 +102,9 @@ describe('incremental builds', () => {
 
   it('should not write a build cache when the feature is disabled', async () => {
     await build({ incrementalBuilds: false })
-    assert.strictEqual(fs.pathExistsSync(cacheFile), false)
+    assert.strictEqual(fs.existsSync(cacheFile), false)
   })
 
-  // each preprocessor reports the files it pulled in differently, so the wiring for all three is covered rather than just the one the counter above watches
   const importCases = [
     { module: 'sass', partial: '_partial.scss', entry: 'main.scss', partialBefore: '$c: red;\n', partialAfter: '$c: blue;\n', entrySource: '@use "partial";\nbody { color: partial.$c; }\n' },
     { module: 'stylus', partial: 'partial.styl', entry: 'main.styl', partialBefore: '$c = red\n', partialAfter: '$c = blue\n', entrySource: '@import "partial"\nbody\n  color $c\n' }
@@ -130,7 +112,6 @@ describe('incremental builds', () => {
 
   for (const testCase of importCases) {
     it(`should recompile when an imported ${testCase.module} file changes`, async () => {
-      // this suite's default fixtures are less files, so swap in ones for the preprocessor under test
       fs.rmSync(path.join(appDir, 'statics/css'), { recursive: true, force: true })
       fs.ensureDirSync(path.join(appDir, 'statics/css'))
       fs.writeFileSync(path.join(appDir, 'statics/css', testCase.partial), testCase.partialBefore)

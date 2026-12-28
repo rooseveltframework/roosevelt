@@ -6,8 +6,7 @@ Roosevelt will determine your app's name by examining `"name"` in `package.json`
 
 Roosevelt is highly configurable and you can configure it from the following hierarchy of sources in increasing order of precedence:
 
-- A `roosevelt.config.js` file.
-- A `rooseveltConfig.js` file.
+- A `roosevelt.config.js` file, or a `rooseveltConfig.js` file if you do not have one.
 - Constructor parameters.
 - Environment variables.
 - Command line flags.

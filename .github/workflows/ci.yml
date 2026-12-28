@@ -4,18 +4,18 @@ jobs:
   test:
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false # show all CI failures rather than stopping CI on first failure
+      fail-fast: false # show every failure
       matrix:
         node-version: [22.x, 24.x, 26.x]
         os: [ubuntu-latest, macos-latest, windows-latest]
-        express-version: [4, 5] # express is a peer dependency, so the suite runs against every major roosevelt claims to support
+        express-version: [4, 5] # the versions roosevelt supports
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Use Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ matrix.node-version }}
-      - name: Upgrade npm so its node-gyp knows Visual Studio 2026 # npm uses the node-gyp it carries internally, which cannot be swapped out, and npm 12 is the first to carry one that builds better-sqlite3 on windows
+      - name: Upgrade npm so its node-gyp knows Visual Studio 2026 # npm ci runs node-gyp for better-sqlite3, though there is nothing to compile
         if: runner.os == 'Windows'
         run: npm install -g npm@12
       - run: npm ci
@@ -25,7 +25,7 @@ jobs:
       - run: npm run coverage
 
   bun:
-    # roosevelt has code that only runs in bun, for the places it behaves differently from node, which the jobs above never reach
+    # tests the code that only runs in bun
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -34,23 +34,21 @@ jobs:
         express-version: [4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7 # npm installs the dependencies, so that bun is tested against the versions in package-lock.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26.x
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.x
-      - run: npm ci
+      - run: npm ci # installs the versions in package-lock.json
       - name: Install Express ${{ matrix.express-version }}
         run: npm install express@${{ matrix.express-version }} --no-save
       - run: npm run test-bun
 
   trust-store:
-    # the rest of the suite can only ever observe an untrusted certificate, which is also what a platform whose trust store roosevelt cannot read would report, so this installs a real authority and checks roosevelt sees it
-    #
-    # it runs on its own rather than inside the matrix above because it writes to the machine's trust store, which is not something to do over and over on the same runner
+    # installs a certificate authority on the runner, and checks that roosevelt can tell it is trusted
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10 # this job writes to a real trust store, and a platform that decides to prompt instead of failing would otherwise sit there until the six hour default runs out
+    timeout-minutes: 10 # the operating system could wait for someone to approve the authority
     strategy:
       fail-fast: false
       matrix:
@@ -60,13 +58,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26.x
-      - name: Upgrade npm so its node-gyp knows Visual Studio 2026
-        if: runner.os == 'Windows'
-        run: npm install -g npm@12
       - run: npm ci
       - run: npm run test-trust-store
         env:
-          ROOSEVELT_TEST_OS_TRUST_STORE: '1' # without this the test skips itself, so that running the suite on a laptop never touches its trust store
+          ROOSEVELT_TEST_OS_TRUST_STORE: '1' # the test is skipped without this
 
   package:
     runs-on: ubuntu-latest
@@ -76,4 +71,4 @@ jobs:
         with:
           node-version: 26.x
       - run: npm ci
-      - run: npm run test-package # checks the package as npm would publish it, which the test suite cannot do since it runs against this repo
+      - run: npm run test-package # tests the package as npm would publish it

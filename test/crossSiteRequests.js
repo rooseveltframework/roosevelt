@@ -3,18 +3,15 @@ const captureLogs = require('./util/captureLogs')
 const closeSessionStores = require('./util/closeSessionStores')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const request = require('supertest')
 const roosevelt = require('../roosevelt')
 
 describe('cross-site request blocking', () => {
   const appDir = path.join(__dirname, 'app/crossSite')
-
-  // every app here opens the same sqlite file, and windows will not let the folder go while any of them still holds it
   const startedApps = []
 
-  // spins up an app with a POST route, under whatever csrf config is being exercised
   async function startApp (csrfProtection, expressSession = true, showWarnings = false) {
     fs.ensureDirSync(appDir)
     const app = roosevelt({
@@ -40,7 +37,7 @@ describe('cross-site request blocking', () => {
     return app.expressApp
   }
 
-  // a token and the session cookie it belongs to, since supertest does not keep cookies across requests
+  // gets a token and the cookie of the session it is for
   async function getTokenAndCookie (expressApp) {
     const response = await request(expressApp).get('/token').set('Sec-Fetch-Site', 'same-origin')
     assert.strictEqual(response.status, 200)
@@ -106,7 +103,6 @@ describe('cross-site request blocking', () => {
   })
 
   describe('alongside the token layer', () => {
-    // when tokens are always required, the cross-site layer leaves the decision to the token layer, so a cross-site POST is refused for having no token
     it('should refuse a cross-site POST without a token when tokens are always required', async () => {
       const expressApp = await startApp({ requireTokens: true })
 
@@ -194,16 +190,11 @@ describe('cross-site request blocking', () => {
   })
 
   describe('sameSite warning', () => {
-    // captures what roosevelt logs during startup
+    // starts an app and returns what it logged
     async function captureStartup (expressSession) {
-      let captured = ''
       captureLogs.start()
-      try {
-        await startApp(true, expressSession, true)
-      } finally {
-        captured = captureLogs.stop()
-      }
-      return captured
+      await startApp(true, expressSession, true)
+      return captureLogs.stop()
     }
 
     it('should warn when a supplied session config leaves sameSite unset', async () => {

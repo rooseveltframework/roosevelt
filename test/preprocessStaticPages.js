@@ -2,7 +2,7 @@ const { describe, it, after, beforeEach } = require('node:test')
 const captureLogs = require('./util/captureLogs')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const roosevelt = require('../roosevelt')
 
@@ -30,17 +30,23 @@ describe('static page generator', () => {
     html: { sourcePath: 'pages' }
   }
 
-  // writes a page into the statics source directory
   function writePage (name, contents) {
     const file = path.join(pagesDir, name)
     fs.ensureDirSync(path.dirname(file))
     fs.writeFileSync(file, contents)
   }
 
-  // reads a rendered page, or returns null when it was not generated
+  // reads a page that was built, or returns null if it was not
   function readPage (relativePath) {
     const file = path.join(publicDir, relativePath)
-    return fs.pathExistsSync(file) ? fs.readFileSync(file, 'utf8') : null
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null
+  }
+
+  // builds an app and returns what it logged
+  async function captureInit (config) {
+    captureLogs.start()
+    await roosevelt(config).initServer()
+    return captureLogs.stop()
   }
 
   beforeEach(() => {
@@ -52,9 +58,6 @@ describe('static page generator', () => {
     fs.rmSync(appDir, { recursive: true, force: true })
   })
 
-  // view engines disagree about how they hand the markup back: teddy returns it, pug calls the callback, and ejs returns a promise when it is given no callback
-  //
-  // these check that the static page generator works with all three, so it is not tied to whichever engine roosevelt's own sample apps happen to use
   describe('with view engines other than teddy', () => {
     it('should render a static page with ejs, which returns a promise', async () => {
       writePage('ejsPage.ejs', '<html><body><h1><%= greeting %></h1></body></html>')
@@ -87,18 +90,12 @@ describe('static page generator', () => {
     })
 
     it('should report an engine that fails to render rather than writing the error into the page', async () => {
-      let captured = ''
-      writePage('index.ejs', '<p><%= nope( %></p>') // not valid ejs, so the engine hands back an error
-      captureLogs.start()
-      try {
-        await roosevelt({
-          ...appConfig,
-          logging: { methods: { http: false, info: false, warn: false, verbose: false } },
-          viewEngine: 'ejs: ejs'
-        }).initServer()
-      } finally {
-        captured = captureLogs.stop()
-      }
+      writePage('index.ejs', '<p><%= nope( %></p>')
+      const captured = await captureInit({
+        ...appConfig,
+        logging: { methods: { http: false, info: false, warn: false, verbose: false } },
+        viewEngine: 'ejs: ejs'
+      })
 
       assert.ok(captured.includes('failed to parse'), `expected the failure to be reported, got: ${JSON.stringify(captured.slice(0, 300))}`)
       assert.strictEqual(readPage('index.html'), null)
@@ -121,7 +118,6 @@ describe('static page generator', () => {
       await roosevelt({ ...appConfig }).initServer()
       assert.ok(readPage('modelPage.html').includes('before'))
 
-      // node keeps what it requires, so this is what stops a rebuild handing back the values the model had on the first build
       fs.writeFileSync(path.join(pagesDir, 'modelPage.js'), 'module.exports = () => ({ greeting: \'after\' })')
       await roosevelt({ ...appConfig }).initServer()
 
@@ -136,7 +132,6 @@ describe('static page generator', () => {
       await roosevelt({ ...appConfig }).initServer()
       assert.ok(readPage('index.html').includes('layout before'), `got: ${readPage('index.html')}`)
 
-      // the page itself is the same, so only the view having changed can make it build again
       fs.writeFileSync(path.join(viewsDir, 'layout.html'), '<p>layout after</p>')
       await roosevelt({ ...appConfig }).initServer()
 
@@ -155,9 +150,8 @@ describe('static page generator', () => {
     })
   })
 
-  // rendering every page on every start takes a while on a large site, so a page is left as the last build made it when rendering it again would make the same thing
   describe('rendering only what has changed since the last build', () => {
-    // builds the site and hands back which pages were rendered while it did
+    // builds the site and returns which pages were rendered
     async function build (params = {}) {
       const rendered = []
       await roosevelt({
@@ -175,7 +169,7 @@ describe('static page generator', () => {
       return rendered.sort()
     }
 
-    // a page whose model gets its data from a file in the app that roosevelt has no way of knowing about, and one that has no model
+    // writes a page whose model reads a file that is not part of the site, and a page with no model
     function writeSite () {
       fs.outputFileSync(path.join(appDir, 'content.txt'), 'one')
       writePage('about.html', '<p>about</p>')
@@ -214,7 +208,6 @@ describe('static page generator', () => {
       assert.strictEqual(readPage('index.html'), '<p>2027</p>')
     })
 
-    // a function given to a page can do something different every time, and there is no telling without rendering it
     it('should always render a page that is given something that is not plain data', async () => {
       writePage('index.html', '<p>a page</p>')
       class Thing {}
@@ -228,7 +221,6 @@ describe('static page generator', () => {
       }
     })
 
-    // the app names these paths because its pages are built from what is in them
     it('should render the pages again when a file in one of the watchStatics.additionalPaths was edited', async () => {
       const params = { watchStatics: { additionalPaths: ['content'] } }
       fs.outputFileSync(path.join(appDir, 'content/post.html'), '<p>one</p>')
@@ -260,7 +252,7 @@ describe('static page generator', () => {
     writePage('about.html', '<include src="layouts/main"><arg pageContent><h1>{title}</h1></arg></include>')
     fs.writeFileSync(path.join(pagesDir, 'about.js'), 'module.exports = () => ({ title: \'about us\' })')
 
-    // teddy keeps the folder it resolves includes against in module state, set from express's settings whenever it renders, so point it somewhere unrelated to make sure the page is not leaning on a render from before
+    // undo what an earlier render set
     require('teddy').setTemplateRoot(path.join(appDir, 'nowhere'))
 
     await roosevelt({ ...appConfig, viewsPath: 'mvc/views' }).initServer()
@@ -322,18 +314,10 @@ describe('static page generator', () => {
     fs.writeFileSync(path.join(pagesDir, 'notapage.json'), '{}')
     writePage('index.html', '<html><body><p>real page</p></body></html>')
 
-    let captured = ''
-    captureLogs.start()
-    try {
-      await roosevelt({ ...appConfig, logging: { methods: { http: false, info: false, warn: false, verbose: false } } }).initServer()
-    } finally {
-      captured = captureLogs.stop()
-    }
+    const captured = await captureInit({ ...appConfig, logging: { methods: { http: false, info: false, warn: false, verbose: false } } })
 
     assert.ok(readPage('index.html'))
-    // a page is written as .html whatever it was rendered from, so that is where one built from a model file would be
     assert.strictEqual(readPage('notapage.html'), null)
-    // and one that was tried as a page, rather than skipped, would be reported as having no view engine
     assert.ok(!captured.includes('no view engine'), `expected the model files to be skipped rather than tried as pages, got: ${JSON.stringify(captured.slice(0, 400))}`)
   })
 
@@ -376,7 +360,7 @@ describe('static page generator', () => {
   })
 
   it('should skip a file that disappears while the pages are being built, and put the working directory back', async () => {
-    // pages are built in name order, so the model of the first deletes the last after the folder has been listed, the way an editor's temporary file comes and goes mid-build
+    // pages are built in name order, so have the model of the first one delete the last one
     writePage('a.html', '<p>{greeting}</p>')
     fs.writeFileSync(path.join(pagesDir, 'a.js'), `module.exports = () => { require('fs').rmSync(${JSON.stringify(path.join(pagesDir, 'z.html'))}, { force: true }); return { greeting: 'first' } }`)
     writePage('z.html', '<p>last</p>')
@@ -456,17 +440,11 @@ describe('static page generator', () => {
   it('should warn when folderPerPage is an improperly formatted string', async () => {
     writePage('about.html', '<html><body><p>about</p></body></html>')
 
-    let captured = ''
-    captureLogs.start()
-    try {
-      await roosevelt({
-        ...appConfig,
-        logging: { methods: { http: false, info: false, verbose: false } },
-        html: { sourcePath: 'pages', folderPerPage: 'nested/index.html' }
-      }).initServer()
-    } finally {
-      captured = captureLogs.stop()
-    }
+    const captured = await captureInit({
+      ...appConfig,
+      logging: { methods: { http: false, info: false, verbose: false } },
+      html: { sourcePath: 'pages', folderPerPage: 'nested/index.html' }
+    })
 
     assert.ok(captured.includes('improperly formatted string'), `expected a warning, got: ${JSON.stringify(captured.slice(0, 300))}`)
     assert.ok(readPage('about.html'), 'the page should still be written to its default destination')
@@ -475,17 +453,11 @@ describe('static page generator', () => {
   it('should warn when folderPerPage is neither a boolean nor a string', async () => {
     writePage('about.html', '<html><body><p>about</p></body></html>')
 
-    let captured = ''
-    captureLogs.start()
-    try {
-      await roosevelt({
-        ...appConfig,
-        logging: { methods: { http: false, info: false, verbose: false } },
-        html: { sourcePath: 'pages', folderPerPage: 42 }
-      }).initServer()
-    } finally {
-      captured = captureLogs.stop()
-    }
+    const captured = await captureInit({
+      ...appConfig,
+      logging: { methods: { http: false, info: false, verbose: false } },
+      html: { sourcePath: 'pages', folderPerPage: 42 }
+    })
 
     assert.ok(captured.includes('neither a boolean nor a string'), `expected a warning, got: ${JSON.stringify(captured.slice(0, 300))}`)
     assert.ok(readPage('about.html'), 'the page should still be written to its default destination')
@@ -501,20 +473,13 @@ describe('static page generator', () => {
   })
 
   it('should log an error when a page fails to render', async () => {
-    // a page whose model file throws will fail while being parsed
     writePage('broken.html', '<html><body><p>{greeting}</p></body></html>')
     fs.writeFileSync(path.join(pagesDir, 'broken.js'), 'module.exports = () => { throw new Error("model blew up") }')
 
-    let captured = ''
-    captureLogs.start()
-    try {
-      await roosevelt({
-        ...appConfig,
-        logging: { methods: { http: false, info: false, warn: false, verbose: false } }
-      }).initServer()
-    } finally {
-      captured = captureLogs.stop()
-    }
+    const captured = await captureInit({
+      ...appConfig,
+      logging: { methods: { http: false, info: false, warn: false, verbose: false } }
+    })
 
     assert.ok(captured.includes('failed to parse'), `expected a parse failure to be logged, got: ${JSON.stringify(captured.slice(0, 400))}`)
   })
@@ -522,33 +487,15 @@ describe('static page generator', () => {
   it('should log an error when there is no view engine for a page file type', async () => {
     writePage('mystery.xyz', 'some content')
 
-    let captured = ''
-    captureLogs.start()
-    try {
-      await roosevelt({
-        ...appConfig,
-        logging: { methods: { http: false, info: false, warn: false, verbose: false } }
-      }).initServer()
-    } finally {
-      captured = captureLogs.stop()
-    }
+    const captured = await captureInit({
+      ...appConfig,
+      logging: { methods: { http: false, info: false, warn: false, verbose: false } }
+    })
 
     assert.ok(captured.includes('no view engine'), `expected a missing view engine error, got: ${JSON.stringify(captured.slice(0, 400))}`)
   })
 
   describe('html validation reporting', () => {
-    // captures everything roosevelt logs while it initializes
-    async function captureInit (config) {
-      let captured = ''
-      captureLogs.start()
-      try {
-        await roosevelt(config).initServer()
-      } finally {
-        captured = captureLogs.stop()
-      }
-      return captured
-    }
-
     const validatingConfig = {
       ...appConfig,
       mode: 'development',

@@ -1,13 +1,12 @@
 const { describe, it, before, after } = require('node:test')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const request = require('supertest')
 const roosevelt = require('../roosevelt')
 
 describe('HTML validator', () => {
-  // invalid html to test against
   const invalidHTML = `
     <!DOCTYPE html>
     <html lang='en'>
@@ -19,7 +18,6 @@ describe('HTML validator', () => {
       </body>
     </html>`
 
-  // valid html to test against
   const validHTML = `
     <!DOCTYPE html>
     <html lang='en'>
@@ -32,14 +30,10 @@ describe('HTML validator', () => {
       </body>
     </html>`
 
-  // open up testing context
   const context = {}
-
-  // an app folder of its own, rather than the test folder roosevelt would otherwise take from the file that required it
   const appDir = path.join(__dirname, 'app/htmlValidator')
 
   before(async () => {
-    // spin up the roosevelt app
     context.rooseveltApp = roosevelt({
       appDir,
       mode: 'development',
@@ -66,18 +60,15 @@ describe('HTML validator', () => {
       onServerInit: app => {
         const router = app.get('router')
 
-        // add route to invalid html
         router.get('/invalid', (req, res) => {
           res.send(invalidHTML)
         })
 
-        // add a route to valid html
         router.get('/valid', (req, res) => {
           res.send(validHTML)
         })
       },
       onServerStart: app => {
-        // bind app to test context
         context.app = app
       }
     })
@@ -86,7 +77,6 @@ describe('HTML validator', () => {
   })
 
   after(async () => {
-    // stop the server and delete the test app
     await context.rooseveltApp?.stopServer({ persistProcess: true })
     fs.rmSync(appDir, { recursive: true, force: true })
   })

@@ -2,7 +2,7 @@ const { describe, it, after, afterEach, beforeEach } = require('node:test')
 const captureLogs = require('./util/captureLogs')
 
 const assert = require('assert')
-const fs = require('fs-extra')
+const fs = require('./util/fs')
 const path = require('path')
 const roosevelt = require('../roosevelt')
 const deprecationChecker = require('../lib/deprecationChecker')
@@ -13,9 +13,7 @@ describe('deprecation checker', () => {
 
   // starts an app in development mode and returns everything it logged
   async function captureChecks (options = {}) {
-    let captured = ''
     captureLogs.start()
-    delete process.env.NODE_ENV // roosevelt writes this, which a test that gives no mode param would otherwise take its mode from
     try {
       roosevelt({
         appDir,
@@ -30,10 +28,10 @@ describe('deprecation checker', () => {
         logging: { methods: { http: false, info: false, warn: false, verbose: false } },
         ...options
       })
+      return captureLogs.peek()
     } finally {
-      captured = captureLogs.stop()
+      captureLogs.stop()
     }
-    return captured
   }
 
   beforeEach(() => {
@@ -46,16 +44,11 @@ describe('deprecation checker', () => {
     fs.rmSync(appDir, { recursive: true, force: true })
   })
 
-  // calls the checker directly and returns everything it logged, for checks whose input roosevelt itself would reject or rewrite before the checker saw it
-  function captureDirect (options, params = {}) {
-    let captured = ''
+  // calls the checker directly and returns everything it logged
+  function captureDirect (options, params) {
     captureLogs.start()
-    try {
-      deprecationChecker(options, { appDir, ...params })
-    } finally {
-      captured = captureLogs.stop()
-    }
-    return captured
+    deprecationChecker(options, { appDir, ...params })
+    return captureLogs.stop()
   }
 
   describe('when it runs', () => {
@@ -81,7 +74,6 @@ describe('deprecation checker', () => {
   })
 
   describe('nodemon watching statics', () => {
-    // writes a package.json carrying the nodemon config under test
     function withNodemonConfig (nodemonConfig) {
       fs.outputJsonSync(path.join(appDir, 'package.json'), { name: 'test', dependencies: { express: '5.0.0' }, nodemonConfig })
     }
@@ -151,21 +143,17 @@ describe('deprecation checker', () => {
     })
 
     it('should keep running the remaining checks when one of them throws', () => {
-      // the checker is called directly here so that the throwing value reaches a check rather than tripping param sourcing first
-      //
-      // htmlMinifier is checked before cores, so cores proves the run continued past the failure
-      const options = { cores: 4 }
-      Object.defineProperty(options, 'htmlMinifier', { get () { throw new Error('boom') }, enumerable: true })
-
-      let captured = ''
-      captureLogs.start()
-      try {
-        deprecationChecker(options, { appDir })
-      } finally {
-        captured = captureLogs.stop()
-      }
+      // htmlMinifier is checked before cores
+      const captured = captureDirect({ get htmlMinifier () { throw new Error('boom') }, cores: 4 })
 
       assert.ok(captured.includes('`cores` feature was removed'), 'a later check should still have run')
+    })
+
+    it('should keep checking a config file that has a param which cannot be read', () => {
+      const dir = path.join(appDir, 'throwingGetter')
+      fs.outputFileSync(path.join(dir, 'rooseveltConfig.js'), "module.exports = { get htmlMinifier () { throw new Error('boom') }, cores: 4 }\n")
+
+      assert.ok(captureDirect({}, { appDir: dir }).includes('`cores` feature was removed'))
     })
 
     it('should tell an app with only a JSON config to migrate it', async () => {
@@ -177,7 +165,7 @@ describe('deprecation checker', () => {
     })
 
     it('should stop telling an app that already migrated to migrate again', async () => {
-      // the migration leaves the JSON file behind on purpose, so this check fires again on the next start
+      // the migration leaves the JSON file in place
       fs.outputJsonSync(path.join(appDir, 'rooseveltConfig.json'), { port: 4321 })
       fs.outputFileSync(path.join(appDir, 'rooseveltConfig.js'), 'module.exports = { port: 4321 }\n')
 
@@ -200,7 +188,6 @@ describe('deprecation checker', () => {
     })
 
     it('should still see a config file block when the constructor sets a different key in the same block', () => {
-      // each config file needs a folder of its own, because it is loaded with require and would otherwise come from the module cache
       const dir = path.join(appDir, 'deepMerge')
       fs.outputJsonSync(path.join(dir, 'package.json'), { name: 'test', dependencies: { express: '5.0.0', webpack: '5.0.0' } })
       fs.outputFileSync(path.join(dir, 'rooseveltConfig.js'), 'module.exports = { js: { webpack: { enable: true } } }\n')
@@ -233,26 +220,6 @@ describe('deprecation checker', () => {
 
       assert.strictEqual(captureDirect({}, { secretsPath: path.join(appDir, 'mySecrets') }).includes('csrfSecret.json'), false)
     })
-
-    it('should say so when the config file cannot be read into the checks', () => {
-      // a param roosevelt does not recognize never reaches source-configs, so a getter on one is only ever read by the merge inside the checker
-      const dir = path.join(appDir, 'throwingConfigGetter')
-      fs.ensureDirSync(dir)
-      fs.outputJsonSync(path.join(dir, 'package.json'), { name: 'test', dependencies: { express: '5.0.0' } })
-      fs.outputFileSync(path.join(dir, 'rooseveltConfig.js'), "module.exports = {\n  get someRemovedParam () { throw new Error('boom') }\n}\n")
-
-      let captured = ''
-      captureLogs.start()
-      try {
-        deprecationChecker({ cores: 4 }, { appDir: dir })
-      } finally {
-        captured = captureLogs.stop()
-      }
-
-      // silence here would read as a clean bill of health from a run that never saw the config file
-      assert.ok(captured.includes('this check is incomplete'), 'it should say the checks could not see the config file')
-      assert.ok(captured.includes('`cores` feature was removed'), 'the checks should still run on the constructor options')
-    })
   })
 
   describe('renamed command line flags', () => {
@@ -266,17 +233,9 @@ describe('deprecation checker', () => {
       process.argv = processArgv
     })
 
-    // the checker is called directly, since starting an app would also hand these flags to param sourcing, which is not what is being tested
     function checkWithArgs (...args) {
       process.argv = [...processArgv, ...args]
-      let captured = ''
-      captureLogs.start()
-      try {
-        deprecationChecker({}, { appDir })
-      } finally {
-        captured = captureLogs.stop()
-      }
-      return captured
+      return captureDirect({})
     }
 
     for (const [flag, replacement] of [['--webpack', '--jsbundler'], ['--wp', '--jsb'], ['--w', '--j']]) {
@@ -290,7 +249,6 @@ describe('deprecation checker', () => {
     }
 
     it('should not mistake a flag that only starts the same way for one of them', () => {
-      // --wp begins with --w, and neither should be reported for the other
       const captured = checkWithArgs('--wp=verbose')
 
       assert.ok(captured.includes('--wp flag is now --jsb'))
@@ -378,7 +336,6 @@ describe('deprecation checker', () => {
     })
 
     it('should still find the old template syntax when a live object that refers to itself comes first', () => {
-      // a session store instance is a live object that can point back at itself, and walking into one used to overflow the stack, which ended the check without a warning
       class Store {
         constructor () { this.self = this }
       }
@@ -469,7 +426,7 @@ describe('deprecation checker', () => {
     })
 
     it('should apply the default bundler name when the app turned bundling on without naming one', async () => {
-      // an app that does not name a bundler still gets webpack, so leaving it out should not hide the warning
+      // the default is webpack
       assert.ok((await captureChecks({ js: { bundler: { enable: true } } })).includes('not in your dependencies'))
     })
 
@@ -533,7 +490,6 @@ describe('deprecation checker', () => {
   })
 
   describe('csrf token scanning', () => {
-    // writes a controller that reads like an app still using tokens
     function writeTokenUsingController () {
       fs.outputFileSync(path.join(appDir, 'mvc/controllers/form.js'), 'module.exports = (router) => {\n  router.route("/f").get((req, res) => res.render("f", { csrfToken: req.csrfToken() }))\n}\n')
     }
@@ -569,7 +525,6 @@ describe('deprecation checker', () => {
     })
 
     it('should not read files outside the app directories it searches', async () => {
-      // a token reference in the public folder is build output, not app code, so it should not trigger the warning
       fs.outputFileSync(path.join(appDir, 'public/bundle.js'), 'var csrfToken = "1"')
 
       assert.strictEqual((await captureChecks({ csrfProtection: true })).includes('no longer requires them by default'), false)

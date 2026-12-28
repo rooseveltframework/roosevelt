@@ -1,11 +1,12 @@
 const { describe, it, after, beforeEach } = require('node:test')
-const captureLogs = require('./util/captureLogs')
 
 const assert = require('assert')
-const fs = require('fs-extra')
 const path = require('path')
-const roosevelt = require('../roosevelt')
+const captureLogs = require('./util/captureLogs')
+const fs = require('./util/fs')
 const gitignoreScanner = require('../lib/tools/gitignoreScanner')
+const httpRequest = require('./util/httpRequest')
+const roosevelt = require('../roosevelt')
 
 describe('statics pipeline', () => {
   const appDir = path.join(__dirname, 'app/staticsPipeline')
@@ -27,16 +28,11 @@ describe('statics pipeline', () => {
     htmlValidator: { enable: false }
   }
 
-  // captures everything roosevelt writes to the console while it initializes
+  // builds an app and returns what it logged
   async function captureInit (config) {
-    let captured = ''
     captureLogs.start()
-    try {
-      await roosevelt(config).initServer()
-    } finally {
-      captured = captureLogs.stop()
-    }
-    return captured
+    await roosevelt(config).initServer()
+    return captureLogs.stop()
   }
 
   beforeEach(() => {
@@ -49,73 +45,44 @@ describe('statics pipeline', () => {
   })
 
   describe('gitignore scanner', () => {
-    const gitignorePath = path.join(appDir, '.gitignore')
+    // returns which of a list of paths in the app are ignored, given the contents of its .gitignore
+    function ignored (gitignore, files, folder = '.') {
+      if (gitignore) fs.writeFileSync(path.join(appDir, '.gitignore'), gitignore)
+      const isIgnored = gitignoreScanner(appDir)
+      return files.filter(file => isIgnored(path.join(appDir, file), path.join(appDir, folder)))
+    }
 
-    it('should return the built in list when there is no gitignore to read', () => {
-      const list = gitignoreScanner(path.join(appDir, 'nonexistent.gitignore'))
-
-      assert.ok(list.includes('node_modules'))
-      assert.ok(list.includes('Thumbs.db'))
+    it('should ignore files that are not part of any app when there is no .gitignore', () => {
+      assert.deepStrictEqual(ignored(null, ['node_modules/a.js', 'statics/images/Thumbs.db', 'statics/images/a.png']), ['node_modules/a.js', 'statics/images/Thumbs.db'])
     })
 
-    it('should return only directories when asked for the dir type', () => {
-      const list = gitignoreScanner(path.join(appDir, 'nonexistent.gitignore'), 'dir')
-
-      assert.ok(list.includes('node_modules'))
-      assert.strictEqual(list.includes('Thumbs.db'), false, 'files should not be in the dir list')
+    it('should ignore a name in the .gitignore in every folder', () => {
+      assert.deepStrictEqual(ignored('drafts\nnotes.txt\nold/\n', ['drafts/a.html', 'pages/drafts/a.html', 'notes.txt', 'pages/notes.txt', 'pages/old/a.html', 'pages/a.html']), ['drafts/a.html', 'pages/drafts/a.html', 'notes.txt', 'pages/notes.txt', 'pages/old/a.html'])
     })
 
-    it('should return only files when asked for the file type', () => {
-      const list = gitignoreScanner(path.join(appDir, 'nonexistent.gitignore'), 'file')
-
-      assert.ok(list.includes('Thumbs.db'))
-      assert.strictEqual(list.includes('node_modules'), false, 'directories should not be in the file list')
+    it('should only ignore a path in the .gitignore where the path leads', () => {
+      assert.deepStrictEqual(ignored('docs/index.html\n/top\npublic/css/\n', ['docs/index.html', 'pages/index.html', 'top/a.html', 'pages/top/a.html', 'statics/css/a.css']), ['docs/index.html', 'top/a.html'])
     })
 
-    it('should add entries found in the gitignore', () => {
-      fs.writeFileSync(gitignorePath, 'somefolder\nanotherfolder\n')
-
-      const list = gitignoreScanner(gitignorePath)
-
-      assert.ok(list.includes('somefolder'))
-      assert.ok(list.includes('anotherfolder'))
+    it('should skip blank lines, comments, and wildcards', () => {
+      assert.deepStrictEqual(ignored('\n# a comment\n   \n*.log\nkept\r\n', ['# a comment', 'a.log', 'kept/a.html', 'a.html']), ['kept/a.html'])
     })
 
-    it('should skip blank lines and comments in the gitignore', () => {
-      fs.writeFileSync(gitignorePath, '\n# a comment\n   \nkeepme\n')
-
-      const list = gitignoreScanner(gitignorePath)
-
-      assert.ok(list.includes('keepme'))
-      assert.strictEqual(list.includes('# a comment'), false)
-      assert.strictEqual(list.includes(''), false)
+    it('should not ignore source files, which are still processed', () => {
+      assert.deepStrictEqual(ignored('bundle.js\nstyles.css\nmain.less\ncomponent.jsx\ntypes.ts\n', ['bundle.js', 'styles.css', 'main.less', 'component.jsx', 'types.ts']), [])
     })
 
-    it('should skip source file types so that they are still processed', () => {
-      fs.writeFileSync(gitignorePath, 'bundle.js\nstyles.css\nmain.less\ncomponent.jsx\ntypes.ts\n')
-
-      const list = gitignoreScanner(gitignorePath)
-
-      for (const entry of ['bundle.js', 'styles.css', 'main.less', 'component.jsx', 'types.ts']) {
-        assert.strictEqual(list.includes(entry), false, `${entry} should not be ignored`)
-      }
+    it('should not look at folders outside of the given one', () => {
+      assert.deepStrictEqual(ignored('statics\n', ['statics/css/a.css'], 'statics/css'), [])
     })
 
-    it('should drop wildcard entries and reduce the rest to their basename', () => {
-      fs.writeFileSync(gitignorePath, '*.log\nsome/nested/folder\n')
+    it('should not stop a page from being built because a file with the same name elsewhere is ignored', async () => {
+      fs.outputFileSync(path.join(appDir, '.gitignore'), 'docs/index.html\n')
+      fs.outputFileSync(path.join(appDir, 'statics/pages/index.html'), '<p>the home page</p>')
 
-      const list = gitignoreScanner(gitignorePath)
+      await roosevelt({ ...appConfig, viewEngine: 'html: teddy' }).initServer()
 
-      assert.strictEqual(list.includes('*.log'), false, 'wildcard entries should be dropped')
-      assert.ok(list.includes('folder'), 'nested paths should be reduced to their basename')
-    })
-
-    it('should not duplicate entries already in the built in list', () => {
-      fs.writeFileSync(gitignorePath, 'node_modules\nnode_modules\n')
-
-      const list = gitignoreScanner(gitignorePath)
-
-      assert.strictEqual(list.filter(entry => entry === 'node_modules').length, 1)
+      assert.ok(fs.existsSync(path.join(appDir, 'public/index.html')))
     })
   })
 
@@ -124,7 +91,6 @@ describe('statics pipeline', () => {
       fs.outputFileSync(path.join(appDir, 'statics/images/teddy.txt'), 'an image stands in')
       fs.outputFileSync(path.join(appDir, 'statics/css/main.scss'), 'p { color: red; }')
       const publicDir = path.join(appDir, 'public')
-      const publicFiles = () => fs.pathExistsSync(publicDir) ? fs.readdirSync(publicDir, { recursive: true }) : []
       let writtenWhenFired = null
 
       await roosevelt({
@@ -132,15 +98,14 @@ describe('statics pipeline', () => {
         css: { compiler: { enable: true, module: 'sass' } },
         copy: [{ source: 'statics/images/teddy.txt', dest: 'public/teddy.txt' }],
         onBeforeStatics: () => {
-          writtenWhenFired = publicFiles()
+          writtenWhenFired = fs.existsSync(publicDir) ? fs.readdirSync(publicDir, { recursive: true }) : []
         }
       }).initServer()
 
       assert.deepStrictEqual(writtenWhenFired, [], 'nothing must have been written into the public folder yet when the event fires')
 
-      // and the build still happened afterwards, writing what the event would have seen had it fired late, which is what makes the check above able to fail
-      assert.ok(fs.pathExistsSync(path.join(publicDir, 'teddy.txt')), 'the copy should have been made')
-      assert.ok(fs.pathExistsSync(path.join(publicDir, 'css/main.css')), 'the stylesheet should have been compiled')
+      assert.ok(fs.existsSync(path.join(publicDir, 'teddy.txt')), 'the copy should have been made')
+      assert.ok(fs.existsSync(path.join(publicDir, 'css/main.css')), 'the stylesheet should have been compiled')
     })
 
     it('should be able to add a copy that then gets made', async () => {
@@ -149,12 +114,11 @@ describe('statics pipeline', () => {
       await roosevelt({
         ...appConfig,
         onBeforeStatics: (app) => {
-          // firing before anything is written is what makes this possible
           app.get('params').copy.push({ source: 'statics/images/late.txt', dest: 'public/late.txt' })
         }
       }).initServer()
 
-      assert.ok(fs.pathExistsSync(path.join(appDir, 'public/late.txt')), 'expected the copy the event added to have been made')
+      assert.ok(fs.existsSync(path.join(appDir, 'public/late.txt')), 'expected the copy the event added to have been made')
       assert.strictEqual(fs.readFileSync(path.join(appDir, 'public/late.txt'), 'utf8'), 'added by the event')
     })
 
@@ -168,7 +132,7 @@ describe('statics pipeline', () => {
         }
       }).initServer()
 
-      assert.ok(fs.pathExistsSync(path.join(appDir, 'public/images/teddy.txt')), 'expected the symlink the event added to have been made')
+      assert.ok(fs.existsSync(path.join(appDir, 'public/images/teddy.txt')), 'expected the symlink the event added to have been made')
     })
   })
 
@@ -187,8 +151,8 @@ describe('statics pipeline', () => {
 
       await roosevelt({ ...appConfig, copy: [{ source: 'source/nested', dest: 'public/nested' }] }).initServer()
 
-      assert.ok(fs.pathExistsSync(path.join(appDir, 'public/nested/a.txt')))
-      assert.ok(fs.pathExistsSync(path.join(appDir, 'public/nested/b.txt')))
+      assert.ok(fs.existsSync(path.join(appDir, 'public/nested/a.txt')))
+      assert.ok(fs.existsSync(path.join(appDir, 'public/nested/b.txt')))
     })
 
     it('should accept absolute paths', async () => {
@@ -202,17 +166,11 @@ describe('statics pipeline', () => {
     })
 
     it('should log an error when the copy source does not exist', async () => {
-      let captured = ''
-      captureLogs.start()
-      try {
-        await roosevelt({
-          ...appConfig,
-          logging: { methods: { http: false, info: false, warn: false, verbose: false } },
-          copy: [{ source: 'source/missing.txt', dest: 'public/missing.txt' }]
-        }).initServer()
-      } finally {
-        captured = captureLogs.stop()
-      }
+      const captured = await captureInit({
+        ...appConfig,
+        logging: { methods: { http: false, info: false, warn: false, verbose: false } },
+        copy: [{ source: 'source/missing.txt', dest: 'public/missing.txt' }]
+      })
 
       assert.ok(captured.includes('does not exist'), `expected a missing source error, got: ${JSON.stringify(captured.slice(0, 300))}`)
     })
@@ -247,7 +205,7 @@ describe('statics pipeline', () => {
       fs.outputFileSync(path.join(appDir, 'source/nested/b.txt'), 'b')
       await roosevelt(config).initServer()
 
-      assert.ok(fs.pathExistsSync(path.join(appDir, 'public/nested/b.txt')))
+      assert.ok(fs.existsSync(path.join(appDir, 'public/nested/b.txt')))
     })
 
     it('should copy again on a second start when the destination was deleted', async () => {
@@ -258,7 +216,7 @@ describe('statics pipeline', () => {
       fs.rmSync(path.join(appDir, 'public/nested'), { recursive: true, force: true })
       await roosevelt(config).initServer()
 
-      assert.ok(fs.pathExistsSync(path.join(appDir, 'public/nested/a.txt')))
+      assert.ok(fs.existsSync(path.join(appDir, 'public/nested/a.txt')))
     })
 
     it('should copy on every start when incrementalBuilds is off', async () => {
@@ -281,7 +239,6 @@ describe('statics pipeline', () => {
       await roosevelt(config).initServer()
       assert.deepStrictEqual(copied(), ['gone.txt', 'one.txt', 'two.txt'])
 
-      // a file deleted from one of the sources is still deleted from the destination, and nothing else is
       fs.removeSync(path.join(appDir, 'source/a/gone.txt'))
       await roosevelt(config).initServer()
       assert.deepStrictEqual(copied(), ['one.txt', 'two.txt'])
@@ -291,7 +248,6 @@ describe('statics pipeline', () => {
     })
 
     it('should report why a copy failed', async () => {
-      // a directory where the destination file should go makes fs-extra throw with a reason worth reporting
       fs.outputFileSync(path.join(appDir, 'source/thing.txt'), 'copy me')
       fs.ensureDirSync(path.join(appDir, 'public/thing.txt'))
 
@@ -302,7 +258,60 @@ describe('statics pipeline', () => {
       })
 
       assert.ok(captured.includes('Error copying'), `expected a copy error, got: ${JSON.stringify(captured.slice(0, 300))}`)
-      assert.ok(captured.includes('Cannot overwrite directory'), `expected the underlying reason to be included, got: ${JSON.stringify(captured.slice(0, 300))}`)
+      assert.ok(captured.includes('is a folder and'), `expected the underlying reason to be included, got: ${JSON.stringify(captured.slice(0, 300))}`)
+    })
+
+    it('should refuse to copy a folder into itself', async () => {
+      fs.outputFileSync(path.join(appDir, 'source/thing.txt'), 'copy me')
+
+      const captured = await captureInit({
+        ...appConfig,
+        logging: { methods: { http: false, info: false, warn: false, verbose: false } },
+        copy: [{ source: 'source', dest: 'source/copied' }]
+      })
+
+      assert.ok(captured.includes('Error copying') && captured.includes('or is inside it'), `expected a copy error, got: ${captured}`)
+      assert.deepStrictEqual(fs.readdirSync(path.join(appDir, 'source')), ['thing.txt'])
+    })
+
+    // starts an app after its copy param was replaced with a symlinks param that has the same destination, and checks that the source files are still there
+    async function switchToSymlinks (source) {
+      await roosevelt({ ...appConfig, symlinks: [{ source, dest: 'public/images' }] }).initServer()
+      assert.ok(fs.lstatSync(path.join(appDir, 'public/images')).isSymbolicLink())
+      assert.strictEqual(fs.readFileSync(path.join(appDir, source, 'logo.txt'), 'utf8'), 'the original')
+    }
+
+    it('should not delete the source files when a copy is replaced with a symlink to them', async () => {
+      fs.outputFileSync(path.join(appDir, 'statics/images/logo.txt'), 'the original')
+      await roosevelt({ ...appConfig, copy: [{ source: 'statics/images', dest: 'public/images' }] }).initServer()
+      fs.removeSync(path.join(appDir, 'public'))
+
+      await switchToSymlinks('statics/images')
+    })
+
+    it('should not delete the source files when they are moved and a copy is replaced with a symlink to them', async () => {
+      fs.outputFileSync(path.join(appDir, 'statics/images/logo.txt'), 'the original')
+      await roosevelt({ ...appConfig, copy: [{ source: 'statics/images', dest: 'public/images' }] }).initServer()
+      fs.removeSync(path.join(appDir, 'public'))
+      fs.renameSync(path.join(appDir, 'statics/images'), path.join(appDir, 'images'))
+
+      await switchToSymlinks('images')
+    })
+
+    it('should copy the files a symlinked source leads to, and not delete them when the copy is no longer wanted', async () => {
+      const original = path.join(appDir, 'shared/images/logo.txt')
+      const copied = path.join(appDir, 'public/images/logo.txt')
+      fs.outputFileSync(original, 'the original')
+      fs.ensureDirSync(path.join(appDir, 'statics'))
+      fs.symlinkSync(path.join(appDir, 'shared/images'), path.join(appDir, 'statics/images'), 'junction')
+
+      await roosevelt({ ...appConfig, copy: [{ source: 'statics/images', dest: 'public/images' }] }).initServer()
+      assert.strictEqual(fs.lstatSync(path.join(appDir, 'public/images')).isSymbolicLink(), false)
+      assert.strictEqual(fs.readFileSync(copied, 'utf8'), 'the original')
+
+      await roosevelt(appConfig).initServer()
+      assert.strictEqual(fs.existsSync(copied), false)
+      assert.strictEqual(fs.readFileSync(original, 'utf8'), 'the original')
     })
 
     it('should not copy anything when makeBuildArtifacts is false', async () => {
@@ -310,7 +319,7 @@ describe('statics pipeline', () => {
 
       await roosevelt({ ...appConfig, makeBuildArtifacts: false, copy: [{ source: 'source/thing.txt', dest: 'public/thing.txt' }] }).initServer()
 
-      assert.strictEqual(fs.pathExistsSync(path.join(appDir, 'public/thing.txt')), false)
+      assert.strictEqual(fs.existsSync(path.join(appDir, 'public/thing.txt')), false)
     })
   })
 
@@ -320,7 +329,7 @@ describe('statics pipeline', () => {
 
       await roosevelt({ ...appConfig, viewEngine: 'html: teddy' }).initServer()
 
-      assert.ok(fs.pathExistsSync(path.join(appDir, '.build/preprocessed_views')))
+      assert.ok(fs.existsSync(path.join(appDir, '.build/preprocessed_views')))
     })
 
     it('should copy views into the preprocessed views directory', async () => {
@@ -328,7 +337,7 @@ describe('statics pipeline', () => {
 
       await roosevelt({ ...appConfig, viewEngine: 'html: teddy' }).initServer()
 
-      assert.ok(fs.pathExistsSync(path.join(appDir, '.build/preprocessed_views/index.html')))
+      assert.ok(fs.existsSync(path.join(appDir, '.build/preprocessed_views/index.html')))
     })
 
     it('should not preprocess anything when makeBuildArtifacts is false', async () => {
@@ -336,7 +345,7 @@ describe('statics pipeline', () => {
 
       await roosevelt({ ...appConfig, makeBuildArtifacts: false, viewEngine: 'html: teddy' }).initServer()
 
-      assert.strictEqual(fs.pathExistsSync(path.join(appDir, '.build/preprocessed_views')), false)
+      assert.strictEqual(fs.existsSync(path.join(appDir, '.build/preprocessed_views')), false)
     })
 
     it('should create the preprocessed statics directories when minifyHtmlAttributes is enabled in development', async () => {
@@ -351,7 +360,7 @@ describe('statics pipeline', () => {
         minifyHtmlAttributes: { enable: 'development' }
       }).initServer()
 
-      assert.ok(fs.pathExistsSync(path.join(appDir, '.build/preprocessed_statics')))
+      assert.ok(fs.existsSync(path.join(appDir, '.build/preprocessed_statics')))
     })
 
     it('should minify html attributes when the feature is enabled', async () => {
@@ -370,7 +379,6 @@ describe('statics pipeline', () => {
       assert.strictEqual(preprocessed.includes('a-very-long-class-name'), false, `expected the long class name to be minified away, got: ${preprocessed}`)
     })
 
-    // both steps work on the preprocessed views, web components first, so the minifier has to start from what the web component step left there rather than from the original views
     it('should keep the markup written for web components when it minifies html attributes', async () => {
       fs.outputFileSync(path.join(appDir, 'mvc/views/index.html'), '<html><body><time-ago label="yesterday" class="a-very-long-class-name"></time-ago><template id="time-ago"><time>${label}</time></template></body></html>') // eslint-disable-line no-template-curly-in-string
       fs.outputFileSync(path.join(appDir, 'statics/css/styles.css'), '.a-very-long-class-name { color: red; }')
@@ -409,13 +417,12 @@ describe('statics pipeline', () => {
 
     const noSymlinks = { skip: process.platform === 'win32' && 'windows only lets some users make symlinks to files' }
 
-    // makes a symlink in the app, given what is written in it
+    // makes a symlink in the app that has the given text
     const symlink = (written, file) => {
       fs.ensureDirSync(path.dirname(path.join(appDir, file)))
       fs.symlinkSync(written, path.join(appDir, file))
     }
 
-    // both steps edit the copies roosevelt makes of the app's files, and a symlink in the app is a symlink to the same place in the copy, so writing through one would edit the app's own file
     it('should never edit a view that is a symlink, or that is in a folder that is one', noSymlinks, async () => {
       const view = name => `<html><body><${name}-label label="hi" class="a-very-long-class-name"></${name}-label><template id="${name}-label"><b>\${label}</b></template></body></html>`
       const outside = { 'shared/linked.html': view('linked'), 'shared/folder/inside.html': view('inside'), 'shared/folder/deeper/deepest.html': view('deepest') }
@@ -425,7 +432,6 @@ describe('statics pipeline', () => {
       fs.symlinkSync(path.join(appDir, 'shared/linked.html'), path.join(appDir, 'mvc/views/linked.html'))
       fs.symlinkSync(path.join(appDir, 'shared/folder'), path.join(appDir, 'mvc/views/folder'))
 
-      // once with each step on its own, and then over a copy that is already there
       for (const enable of [false, 'development', 'development']) {
         await roosevelt({ ...appConfig, mode: 'development', viewEngine: 'html: teddy', minifyHtmlAttributes: { enable } }).initServer()
 
@@ -439,7 +445,6 @@ describe('statics pipeline', () => {
       }
     })
 
-    // a relative symlink is followed from the folder it is in, and the copies are not always as deep as the folders they are copies of
     it('should have symlinks in the copies it makes lead to the same places as the ones in the app', noSymlinks, async () => {
       fs.outputFileSync(path.join(appDir, 'shared/linked.html'), '<p>linked</p>')
       fs.outputFileSync(path.join(appDir, 'shared/folder/inside.html'), '<p>inside</p>')
@@ -453,7 +458,7 @@ describe('statics pipeline', () => {
       symlink('itself.html', 'views/itself.html')
       const copied = file => fs.readFileSync(path.join(appDir, '.build/preprocessed_views', file), 'utf8')
 
-      // the second build makes the copies over the ones that are there, and the last one is of a folder that is a symlink itself
+      // the second build updates the copies, and the third one is of a folder that is a symlink
       for (const viewsPath of ['views', 'views', 'linkedViews']) {
         if (viewsPath === 'linkedViews') symlink('views', 'linkedViews')
         await roosevelt({ ...appConfig, viewsPath, viewEngine: 'html: teddy' }).initServer()
@@ -465,7 +470,6 @@ describe('statics pipeline', () => {
       }
     })
 
-    // which is what happens to an app that is built in one place and run in another
     it('should make copies with symlinks that still work once the app has been moved', noSymlinks, async () => {
       fs.outputFileSync(path.join(appDir, 'before/shared/linked.html'), '<p>linked</p>')
       fs.outputFileSync(path.join(appDir, 'before/shared/folder/page.html'), '<my-label label="hi"></my-label><template id="my-label"><b>${label}</b></template>') // eslint-disable-line no-template-curly-in-string
@@ -474,18 +478,17 @@ describe('statics pipeline', () => {
       symlink('../shared/folder', 'before/views/folder')
       await roosevelt({ ...appConfig, appDir: path.join(appDir, 'before'), viewsPath: 'views', viewEngine: 'html: teddy' }).initServer()
 
-      fs.moveSync(path.join(appDir, 'before'), path.join(appDir, 'after'))
+      fs.renameSync(path.join(appDir, 'before'), path.join(appDir, 'after'))
       const copied = file => fs.readFileSync(path.join(appDir, 'after/.build/preprocessed_views', file), 'utf8')
       assert.strictEqual(copied('linked.html'), '<p>linked</p>')
       assert.ok(copied('folder/page.html').includes('data-enhanced'))
       assert.strictEqual(copied('folder/deeper/inside.html'), '<p>inside</p>')
     })
 
-    // an app that minifies html attributes in development mode, where nothing else about what it builds is minified, so that it can be read
+    // minifies html attributes and nothing else
     const minifying = { ...appConfig, mode: 'development', viewEngine: 'html: teddy', minifyHtmlAttributes: { enable: 'development' }, css: { compiler: { enable: true, module: 'sass' } } }
     const readBuilt = file => fs.readFileSync(path.join(appDir, file), 'utf8')
 
-    // both steps go through a folder once, however many symlinks lead to it, so what they do in one place has to be done in the others too
     it('should preprocess a file everywhere that symlinks put it', noSymlinks, async () => {
       const page = '<my-label label="hi"></my-label>'
       fs.outputFileSync(path.join(appDir, 'mvc/views/label.html'), '<template id="my-label"><b class="a-long-class-name">${label}</b></template>') // eslint-disable-line no-template-curly-in-string
@@ -528,7 +531,6 @@ describe('statics pipeline', () => {
       assert.ok(readBuilt('.build/preprocessed_statics/js/main.js').includes(`.${pageClass}'`), 'the js should use the same name')
       assert.deepStrictEqual(fs.readdirSync(path.join(appDir, '.build/preprocessed_views')).sort(), ['index.html', 'layout.html'], 'the pages should not be left among the views')
 
-      // the names are the same from one build to the next when nothing has changed
       await roosevelt(minifying).initServer()
       assert.strictEqual(readBuilt('public/index.html'), page)
       assert.strictEqual(readBuilt('public/css/main.css'), css)
@@ -542,7 +544,7 @@ describe('statics pipeline', () => {
       await roosevelt({ ...minifying, minifyHtmlAttributes: { enable: 'development', minifyHtmlAttributesParams: { onWarning: message => heard.push(message) } } }).initServer()
 
       assert.ok(heard.some(message => message.includes(path.join(appDir, 'statics/pages/broken.html'))), `expected the page to be named, got: ${JSON.stringify(heard)}`)
-      assert.strictEqual(heard.some(message => message.includes('~static-pages')), false, 'the temporary file it was read from is gone by then')
+      assert.strictEqual(heard.some(message => message.includes('~static-pages')), false, 'the temporary file should not be named')
     })
 
     it('should minify html attributes in an app with no css or js', async () => {
@@ -571,38 +573,29 @@ describe('statics pipeline', () => {
       fs.outputFileSync(path.join(appDir, 'statics/css/old.scss'), '.old { color: red; }')
       fs.outputFileSync(path.join(appDir, 'statics/js/old.js'), 'const a = 1\n')
       await roosevelt(config).initServer()
-      assert.ok(fs.pathExistsSync(path.join(appDir, 'public/css/old.css')))
+      assert.ok(fs.existsSync(path.join(appDir, 'public/css/old.css')))
 
       fs.removeSync(path.join(appDir, 'statics/css/old.scss'))
       fs.removeSync(path.join(appDir, 'statics/js/old.js'))
       await roosevelt(config).initServer()
 
-      assert.strictEqual(fs.pathExistsSync(path.join(appDir, 'public/css/old.css')), false, 'the css built from a deleted stylesheet should be gone')
-      assert.strictEqual(fs.pathExistsSync(path.join(appDir, '.build/preprocessed_statics/js/old.js')), false)
+      assert.strictEqual(fs.existsSync(path.join(appDir, 'public/css/old.css')), false, 'the css built from a deleted stylesheet should be gone')
+      assert.strictEqual(fs.existsSync(path.join(appDir, '.build/preprocessed_statics/js/old.js')), false)
       assert.ok(readBuilt('public/css/keep.css').includes('1.2.3'), 'the version file roosevelt writes should not be taken for a deleted one')
     })
 
-    // minify-html-attributes reports what it could not safely rename through an onWarning callback and nowhere else, so without one those go nowhere
-    //
-    // that matters because a name it left alone looks exactly like one it renamed until a selector quietly stops matching
     it('should log what minify-html-attributes could not rename', async () => {
       fs.outputFileSync(path.join(appDir, 'mvc/views/index.html'), '<html><body><p class="a-very-long-class-name">hi</p></body></html>')
       fs.outputFileSync(path.join(appDir, 'statics/css/styles.css'), '.a-very-long-class-name { color: red; }')
       fs.outputFileSync(path.join(appDir, 'statics/js/broken.js'), 'const a = (((\n')
 
-      captureLogs.start()
-      let captured = ''
-      try {
-        await roosevelt({
-          ...appConfig,
-          mode: 'development',
-          viewEngine: 'html: teddy',
-          logging: { methods: { http: false, info: false, warn: true, error: false, verbose: false } },
-          minifyHtmlAttributes: { enable: 'development' }
-        }).initServer()
-      } finally {
-        captured = captureLogs.stop()
-      }
+      const captured = await captureInit({
+        ...appConfig,
+        mode: 'development',
+        viewEngine: 'html: teddy',
+        logging: { methods: { http: false, info: false, warn: true, error: false, verbose: false } },
+        minifyHtmlAttributes: { enable: 'development' }
+      })
 
       assert.match(captured, /minify-html-attributes:/, `expected the warning to name where it came from, got: ${captured}`)
       assert.match(captured, /broken\.js/, 'expected it to name the file it gave up on')
@@ -640,9 +633,25 @@ describe('statics pipeline', () => {
       const config = { ...appConfig, symlinks: [{ source: 'statics/images', dest: 'public/images' }] }
 
       await roosevelt(config).initServer()
-      await roosevelt(config).initServer() // second run should leave the existing symlink alone
+      await roosevelt(config).initServer()
 
       assert.ok(fs.lstatSync(path.join(appDir, 'public/images')).isSymbolicLink())
+    })
+
+    // windows makes hard links instead of symlinks to files
+    it('should skip making a hard link that already exists', async () => {
+      const file = path.join(appDir, 'statics/logo.txt')
+      fs.outputFileSync(file, 'a logo')
+      fs.ensureDirSync(path.join(appDir, 'public'))
+      fs.linkSync(file, path.join(appDir, 'public/logo.txt'))
+
+      const captured = await captureInit({
+        ...appConfig,
+        logging: { methods: { http: false, info: false, warn: false, verbose: false } },
+        symlinks: [{ source: 'statics/logo.txt', dest: 'public/logo.txt' }]
+      })
+
+      assert.strictEqual(captured, '')
     })
 
     it('should log an error when the symlink source does not exist', async () => {
@@ -669,7 +678,6 @@ describe('statics pipeline', () => {
     })
 
     it('should remove broken symlinks from the public folder', async () => {
-      // a symlink pointing at something that does not exist
       fs.ensureDirSync(path.join(appDir, 'public'))
       fs.symlinkSync(path.join(appDir, 'statics/gone'), path.join(appDir, 'public/broken'))
 
@@ -690,9 +698,6 @@ describe('statics pipeline', () => {
   })
 
   describe('building without serving', () => {
-    // startServer serves a staticsOnly app as of 0.33.0, where it used to build and then stop short of listening
-    //
-    // init is what builds without listening, and a build step in ci or a deploy has to finish and exit rather than sit on a port
     it('should build a static site without starting a server', async () => {
       fs.outputFileSync(path.join(appDir, 'statics/pages/index.html'), '<p>a static site</p>')
 
@@ -705,16 +710,12 @@ describe('statics pipeline', () => {
       await app.init()
 
       assert.ok(fs.readFileSync(path.join(appDir, 'public/index.html'), 'utf8').includes('a static site'), 'the site should have been built')
-      await assert.rejects(fetch('http://localhost:30141/'), 'nothing should be listening on the port it would have used')
+      await assert.rejects(httpRequest('http://localhost:30141/'), 'nothing should be listening on the port it would have used')
 
-      // init builds the server object but never binds it, which is the difference between it and startServer
       assert.strictEqual(app.expressApp.get('httpServer').listening, false)
     })
 
     it('should build and stop there when buildOnly is set, which is what the --build flag sets', async () => {
-      // --build has always meant build the app and do not serve it
-      //
-      // this is deliberately separate from makeBuildArtifacts, which says what gets built rather than whether it is served
       fs.outputFileSync(path.join(appDir, 'statics/pages/index.html'), '<p>a static site</p>')
 
       const app = roosevelt({
@@ -722,38 +723,30 @@ describe('statics pipeline', () => {
         makeBuildArtifacts: 'staticsOnly',
         buildOnly: true,
         viewEngine: 'html: teddy',
-        http: { enable: true, port: 30143 }
+        http: { enable: true, port: 30141 }
       })
       await app.startServer()
 
       assert.ok(fs.readFileSync(path.join(appDir, 'public/index.html'), 'utf8').includes('a static site'), 'the site should have been built')
-      await assert.rejects(fetch('http://localhost:30143/'), 'startServer should not have listened')
+      await assert.rejects(httpRequest('http://localhost:30141/'), 'startServer should not have listened')
       assert.strictEqual(app.expressApp.get('httpServer').listening, false)
     })
 
     it('should serve a static site that has not asked for a build only run', async () => {
-      // being a static site is not the same as being a build, so this one does listen
       fs.outputFileSync(path.join(appDir, 'statics/pages/index.html'), '<p>a static site</p>')
 
-      // development mode so that shutting down destroys the connection this test opens rather than waiting on it
       const app = roosevelt({
         ...appConfig,
-        mode: 'development',
         makeBuildArtifacts: 'staticsOnly',
-        frontendReload: { enable: false },
         viewEngine: 'html: teddy',
-        http: { enable: true, port: 30144 }
+        http: { enable: true, port: 30141 }
       })
       await app.startServer()
+      const res = await httpRequest('http://localhost:30141/')
+      await app.stopServer({ persistProcess: true })
 
-      // the server is stopped however this ends, or a failed assertion would leave the port taken for the rest of the run
-      try {
-        const res = await fetch('http://localhost:30144/')
-        assert.strictEqual(res.status, 200)
-        assert.ok((await res.text()).includes('a static site'))
-      } finally {
-        await app.stopServer({ persistProcess: true })
-      }
+      assert.strictEqual(res.status, 200)
+      assert.ok(res.data.includes('a static site'))
     })
 
     it('should build an app that is not a static site without starting a server either', async () => {
@@ -763,14 +756,12 @@ describe('statics pipeline', () => {
         ...appConfig,
         viewEngine: 'html: teddy',
         css: { compiler: { enable: true, module: 'sass' } },
-        http: { enable: true, port: 30142 }
+        http: { enable: true, port: 30141 }
       })
       await app.init()
 
-      // the stylesheet rather than the public folder, which something other than the build could have made
       assert.ok(fs.readFileSync(path.join(appDir, 'public/css/main.css'), 'utf8').match(/color: ?red/), 'the build should have run')
-      await assert.rejects(fetch('http://localhost:30142/'), 'nothing should be listening on the port it would have used')
-
+      await assert.rejects(httpRequest('http://localhost:30141/'), 'nothing should be listening on the port it would have used')
       assert.strictEqual(app.expressApp.get('httpServer').listening, false)
     })
   })

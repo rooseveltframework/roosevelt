@@ -10,7 +10,7 @@ These features are only available in development mode.
 
   What gets watched is `staticsRoot` along with the source paths for your HTML, CSS, JS, and views. Your public folder and build folder are skipped, since Roosevelt writes to them itself and watching them would make a build trigger another build.
 
-  Files your app would not commit are skipped too: Roosevelt's own list of things like `node_modules`, `.DS_Store`, and `Thumbs.db`, plus whatever your `.gitignore` names. Naming a folder there skips everything inside it, which is worth doing for anything your own build steps generate inside your statics, since editing it would otherwise start another rebuild.
+  Files your app would not commit are skipped too: Roosevelt's own list of things like `node_modules`, `.DS_Store`, and `Thumbs.db`, plus whatever your `.gitignore` names, apart from entries with wildcards. A path such as `docs/output` only covers that one folder, while a name such as `output` covers every file and folder called that. Naming a folder there skips everything inside it, which is worth doing for anything your own build steps generate inside your statics, since editing it would otherwise start another rebuild.
 
   Controllers and models are not watched. Changing those means restarting the process, which is what Node's built-in [`--watch`](https://nodejs.org/api/cli.html#--watch) mode is for, and Roosevelt cannot reload code it has already loaded. The app generator's development scripts run your app with `node --watch` for this reason. If you use a watcher that watches whole directories alongside this feature, it is worth narrowing it to your server-side files so that editing a stylesheet no longer restarts your whole app.
 
@@ -64,8 +64,6 @@ Default: *[Object]*
 
 Where `x.y.z` is your desired version. After doing so, delete your `node_modules` folder and `package-lock.json` then run `npm i` to install the override.
 
-- `mode` *[String]*: Decides whether your app starts in production mode or development mode by default. Default: `production`.
-
 Default: *[Object]*
 
 ```javascript
@@ -79,5 +77,7 @@ Default: *[Object]*
 }
 ```
 
+- `mode` *[String]*: Decides whether your app starts in production mode or development mode by default. Default: `production`.
+
 - `deprecationChecks`: *[String]* or *[Boolean]*: Whether or not to run the deprecation checker in Roosevelt. The deprecation checker is a script that runs when your app starts to determine if you have code targeting an older version of Roosevelt that needs to be refactored. Default: `'development-mode'`, which runs the checks in development mode only. Set to `true` to run them in every mode, or `false` to disable them entirely.
-  - Most checks read your Roosevelt config. A few also read your controllers, views, and models, looking for app code written against something that has since changed. Nothing outside those directories is read, so your `node_modules` and build output are never searched.
+  - Most checks read your Roosevelt config. A few also read your `package.json`, the configs of your JS bundler and nodemon, and your controllers, views, and models, looking for app code written against something that has since changed. Your `node_modules` and build output are never searched.
