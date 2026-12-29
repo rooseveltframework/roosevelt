@@ -4,6 +4,7 @@ const assert = require('assert')
 const fs = require('./util/fs')
 const https = require('https')
 const path = require('path')
+const tls = require('tls')
 const { X509Certificate } = require('crypto')
 const roosevelt = require('../roosevelt')
 const generateTestCerts = require('./util/generateTestCerts')
@@ -123,6 +124,29 @@ describe('HTTPS', () => {
     it('should start a https server using the given cert and key params when set as arrays containing paths and strings', async () => {
       await startHttps({ cert: [read('cert.pem', 'utf8')], key: ['key.pem'] })
       await assertServesTestCert()
+    })
+  })
+
+  describe('with no certificate configured', () => {
+    it('should start a https server using cert.pem and key.pem', async () => {
+      await startHttps()
+      await assertServesTestCert()
+      await app.stopServer({ persistProcess: true })
+
+      await startHttps({ minVersion: 'TLSv1.3' }) // options that say nothing about a certificate
+      await assertServesTestCert()
+    })
+
+    it('should not use them for an app that gets its certificate some other way', async () => {
+      const [cert, key] = ['clientA.pem', 'clientAKey.pem'].map(name => read(name))
+      const expressApp = await startHttps({ SNICallback: (name, callback) => callback(null, tls.createSecureContext({ cert, key })) })
+      assert.strictEqual((await get({ servername: 'localhost' })).cert, new X509Certificate(cert).fingerprint256)
+      assert.deepStrictEqual(Object.keys(expressApp.get('params').https.options), ['SNICallback'])
+      await app.stopServer({ persistProcess: true })
+
+      await startHttps({ cert: null })
+      app.expressApp.get('httpsServer').setSecureContext({ cert, key })
+      assert.strictEqual((await get()).cert, new X509Certificate(cert).fingerprint256)
     })
   })
 

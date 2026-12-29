@@ -1,6 +1,6 @@
 # Static file options
 
-- `copy` *[Array of Objects]*: Declare one or more files or folders to copy at runtime. Default: `[]`.
+- `copy` *[Array of Strings or Objects]*: Declare one or more files or folders to copy at runtime. Default: `[]`. A string copies from your statics folder, or from a package, to your public folder, the same as in `symlinks` below. An object can copy from and to anywhere:
   - `source` *[String]*: Path to be copied from.
     - Roosevelt will not attempt to copy files or folders that do not exist.
   - `dest` *[String]*: Path to place the copy.
@@ -81,19 +81,25 @@ Default: *[Object]*
 
 - `prodSourceMaps` *[Boolean]*: Enables source maps for minified CSS and JS files in production mode. Default: `false`.
 
-- `symlinks` *[Array of Objects]*: Declare one or more symlinks to be generated at runtime. Default: `[]`.
-  - `source` *[String]*: Path to be linked to.
-    - Roosevelt will not attempt to generate a symlink to a source path that does not exist.
-  - `dest` *[String]*: Path to place symlink.
-    - If this destination path already exists it will not be overwritten.
+- `symlinks` *[Array of Strings or Objects]*: Declare one or more symlinks to be generated at runtime. Default: `["images", "fonts"]`, which are only made if your statics folder has them and nothing else puts a file or folder in the same place. Setting this param replaces the default, so list those too if you want to keep them, or set it to `[]` for none at all.
+  - A string is the path to a file or folder in your `staticsRoot`, which is linked to the same path in your `publicFolder`. Supply a `:` character after it to put it somewhere else in your `publicFolder`.
+    - To link something from a package, start the path with `node_modules/`.
+  - An object can link from and to anywhere:
+    - `source` *[String]*: Path to be linked to.
+      - Roosevelt will not attempt to generate a symlink to a source path that does not exist.
+    - `dest` *[String]*: Path to place symlink.
+      - If this destination path already exists it will not be overwritten.
 
-Will be set to the following in apps generated with the app generator:
+Example: *[Array of Strings and Objects]*
 
 ```javascript
 [
+  'images', // statics/images is served at /images
+  'images/favicon.ico:favicon.ico', // statics/images/favicon.ico is served at /favicon.ico
+  'node_modules/leaflet/dist/images:leaflet', // a package's own images are served at /leaflet
   {
-    source: ref(params => path.join(params.staticsRoot, 'images')),
-    dest: ref(params => path.join(params.publicFolder, 'images'))
+    source: 'docs/manual.pdf', // a file from anywhere else in your app
+    dest: ref(params => path.join(params.publicFolder, 'manual.pdf'))
   }
 ]
 ```

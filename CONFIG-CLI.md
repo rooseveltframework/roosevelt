@@ -18,8 +18,19 @@ The following is a list of [environment variables](https://en.wikipedia.org/wiki
 - `MAKE_BUILD_ARTIFACTS`: Lets you set Roosevelt's `makeBuildArtifacts` param via environment variable.
 - `QUIETER_STARTUP`: Set to `true` or `false` to set Roosevelt's `logging.quieterStartup` param via environment variable. The `--quieter-startup` and `-q` command line flags take precedence over it.
 
+You can keep these, and any that your own code uses, in a file named `.env` in your app's folder. Roosevelt loads it before it reads your config, so your config can use them as well:
+
+```bash
+HTTPS_PORT=8443
+SITE_URL=https://example.com
+DATABASE_URL=postgres://user:password@localhost:5432/example
+```
+
+A `.env` file usually has passwords in it, so do not commit it to your repo. If your own code reads these variables before it calls Roosevelt's constructor, put [`process.loadEnvFile()`](https://nodejs.org/api/process.html#processloadenvfilepath) above that code.
+
 Environment variable precedence:
 
+- Variables that are already set when your app starts supersede the ones in your `.env` file.
 - Environment variables supersede your app's `rooseveltConfig`, except that a `mode` param passed to Roosevelt's constructor supersedes `NODE_ENV`. See above.
 - Environment variables can be overridden with command line arguments.
 
@@ -54,7 +65,7 @@ Roosevelt also ships a few commands of its own. They are available in any app th
   - Supports command line flags `--appDir somewhere` `--secretsPath somewhere` to override those default locations.
   - Supports the command line flag `--caPath somewhere` to choose where the development authority that signs the cert lives, overriding your `https.caPath` param. Set `https.caPath` to the same place, or your app will replace the cert with one signed by an authority in your `secretsPath` the next time it starts in development mode.
   - A relative `--appDir` is resolved against the directory you run the command from. A relative `--secretsPath` or `--caPath` is resolved against the app directory.
-  - Writes the cert and key named by your `https.options` params, so it does nothing but create the development authority if you have not set those.
+  - Writes the cert and key named by your `https.options` params, which are `cert.pem` and `key.pem` in your secrets folder unless you change them.
   - Prints what it did when it finishes.
 
 - `npx roosevelt-generate-session-secret`: Generates a secret key for the `express-session` module.

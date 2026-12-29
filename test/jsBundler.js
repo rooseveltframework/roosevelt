@@ -6,6 +6,7 @@ const captureLogs = require('./util/captureLogs')
 const assert = require('assert')
 const fs = require('./util/fs')
 const path = require('path')
+const vm = require('vm')
 const roosevelt = require('../roosevelt')
 
 describe('js bundler', () => {
@@ -249,6 +250,83 @@ describe('js bundler', () => {
       assert.ok(captured.includes('failed to include your JS bundler'), `expected a missing bundler error, got: ${JSON.stringify(captured.slice(0, 300))}`)
       assert.ok(captured.includes('rollup'), 'the error should name the module the app needs to install')
       assert.ok(captured.includes('JS bundling has been disabled'), 'bundling should be switched off rather than crashing the app')
+    })
+  })
+
+  describe('bundles that are only the path of a file', () => {
+    // each one's options have it add something to the bundle, other than webpack's and rspack's, which have it find a module
+    const banner = '/* made with options */'
+    const bundlers = [
+      { module: 'webpack', options: { resolve: { alias: { renamed: path.join(appDir, 'lib/shared.js') } } } },
+      { module: 'rspack', options: { resolve: { alias: { renamed: path.join(appDir, 'lib/shared.js') } } } },
+      { module: 'esbuild', options: { banner: { js: banner } } },
+      { module: 'rollup', options: { output: { banner } } }
+    ]
+    const readBundle = file => fs.readFileSync(path.join(appDir, 'public', file), 'utf8')
+    const js = params => ({ ...appConfig, viewEngine: 'html: teddy', logging: { methods: { http: false, info: false } }, js: params })
+
+    beforeEach(() => {
+      // a module in each of the places that they are looked for in
+      const modules = { 'node_modules/package-module.js': 1, 'statics/js/js-module.js': 2, '.build/js/build-module.js': 3, 'lib/shared.js': 4, 'mvc/controllers/controller-module.js': 5 }
+      for (const [file, value] of Object.entries(modules)) fs.outputFileSync(path.join(appDir, file), `export default ${value}\n`)
+      fs.outputFileSync(path.join(appDir, 'statics/js/pages/entry.js'), "import a from 'package-module'\nimport b from 'js-module'\nimport c from 'build-module'\nimport d from 'lib/shared'\nimport e from 'controller-module'\nreport([a, b, c, d, e])\n")
+      fs.outputFileSync(path.join(appDir, 'node_modules/some-package/browser.js'), "report('from a package')\n")
+
+      // stand in for the two plugins that rollup needs to load packages
+      fs.outputFileSync(path.join(appDir, 'node_modules/@rollup/plugin-commonjs/index.js'), "module.exports = () => ({ name: 'commonjs' })")
+      fs.outputFileSync(path.join(appDir, 'node_modules/@rollup/plugin-node-resolve/index.js'), `
+        const fs = require('fs')
+        const path = require('path')
+        exports.nodeResolve = ({ modulePaths }) => ({
+          name: 'node-resolve',
+          resolveId: (name, importer) => importer && [path.join(__dirname, '../..'), ...modulePaths].map(folder => path.join(folder, name + '.js')).find(fs.existsSync)
+        })
+      `)
+    })
+
+    for (const { module, options } of bundlers) {
+      it(`should be built with ${module}`, async () => {
+        const params = js({ bundler: { enable: true, module, options }, bundles: ['pages/entry.js', 'pages/entry.js:entry.min.js', 'node_modules/some-package/browser.js'] })
+        assert.strictEqual(await captureInit(params), '')
+        assert.deepStrictEqual(fs.readdirSync(path.join(appDir, 'public/js'), { recursive: true }).sort(), ['browser.js', 'entry.min.js', 'pages', path.join('pages', 'entry.js')])
+
+        const reports = []
+        for (const file of ['js/pages/entry.js', 'js/entry.min.js', 'js/browser.js']) vm.runInNewContext(readBundle(file), { report: value => reports.push(value) })
+        assert.strictEqual(JSON.stringify(reports), '[[1,2,3,4,5],[1,2,3,4,5],"from a package"]')
+        if (options.resolve) {
+          fs.outputFileSync(path.join(appDir, 'statics/js/pages/entry.js'), "import d from 'renamed'\nreport(d)\n")
+          assert.strictEqual(await captureInit(params), '')
+          vm.runInNewContext(readBundle('js/entry.min.js'), { report: value => reports.push(value) })
+          assert.strictEqual(reports.at(-1), 4)
+        } else assert.ok(readBundle('js/entry.min.js').includes(banner))
+      })
+    }
+
+    it('should go in the folder that js.output names, end in .js, and not be built again if nothing changed', async () => {
+      fs.outputFileSync(path.join(appDir, 'statics/js/typed.ts'), 'const greeting: string = "hi"\nreport(greeting)\n')
+      const params = js({ bundler: { enable: true, module: 'esbuild' }, bundles: 'typed.ts', output: 'scripts' })
+      const output = path.join(appDir, 'public/scripts/typed.js')
+
+      assert.strictEqual(await captureInit(params), '')
+      const { mtimeMs } = fs.statSync(output)
+      await captureInit(params)
+      assert.strictEqual(fs.statSync(output).mtimeMs, mtimeMs)
+
+      fs.outputFileSync(path.join(appDir, 'statics/js/typed.ts'), 'report("changed")\n')
+      await captureInit(params)
+      assert.match(readBundle('scripts/typed.js'), /changed/)
+    })
+
+    it('should be reported when they do not exist, without stopping the others', async () => {
+      const captured = await captureInit(js({ bundler: { enable: true, module: 'esbuild' }, bundles: ['missing.js', 'a.js'] }))
+      assert.match(captured, /JS bundling error: .*statics.js.missing\.js, which is specified in js\.bundles, does not exist/)
+      assert.ok(fs.existsSync(path.join(appDir, 'public/js/a.js')))
+    })
+
+    it('should give a custom bundler function where the file is, where to write the bundle, and the options', async () => {
+      const received = []
+      await captureInit(js({ bundler: { enable: true, options: { target: 'es2022' } }, bundles: ['a.js:a.min.js'], customBundlerFunction: (bundle, config) => { received.push(bundle, config) } }))
+      assert.deepStrictEqual(received, [{ source: path.join(appDir, 'statics/js/a.js'), output: path.join(appDir, 'public/js/a.min.js') }, { target: 'es2022' }])
     })
   })
 

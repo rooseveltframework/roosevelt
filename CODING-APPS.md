@@ -13,6 +13,23 @@ module.exports = () => {
 
 In more complex apps, you might query a database to get your data instead.
 
+To log something in a model, use your app's logger, which any file can get from `roosevelt/logger`. It goes by your [`logging`](./CONFIG-APP-BEHAVIOR.md) param, the same as Roosevelt's own logs:
+
+```js
+// weatherModel.js
+const logger = require('roosevelt/logger')
+
+module.exports = async () => {
+  try {
+    const response = await fetch('https://example.com/weather.json')
+    return await response.json()
+  } catch (err) {
+    logger.error('Could not get the weather:', err)
+    return {}
+  }
+}
+```
+
 ## Making view files
 
 Views by default are [Teddy](https://rooseveltframework.org/docs/teddy) templates. See the Teddy documentation for information about how to write Teddy templates.
@@ -52,7 +69,7 @@ Anything that is not a browser does not send that header, such as a mobile app, 
 
 ### Example POST route with CSRF tokens
 
-If you have set `csrfProtection.requireTokens` to `true`, requests that change data must also carry a CSRF token. You would want that if anything untrusted is hosted on a subdomain you share, such as user uploaded content or a separate app someone else runs, since requiring a token is the only way to stop an untrusted request coming from another subdomain of your own site.
+If you have set `csrfProtection.requireTokens` to `true`, requests that change data must carry a CSRF token instead. Most apps do not need that.
 
 When tokens are required, you need to pass one from the server to the browser, and then return that token when making a request from the browser to the server.
 
@@ -92,20 +109,39 @@ Note that `req.csrfToken()` is only available when `csrfProtection.requireTokens
 
 You can also exempt certain routes from CSRF protection or disable the feature entirely by configuration. See configuration section for details.
 
+### Example route that shows an error page
+
+Roosevelt shows an error page when no route matches a request, when a route fails, and when it refuses a request. To show them in your site's own layout, set [`errorPages.view`](./CONFIG-FILE-PATHS.md).
+
+A route can show one too. Call `next()` for the 404 page, or give it an error with a `status` for any other:
+
+```js
+// someController.js
+module.exports = (router, app) => {
+  router.route('/articles/:name').get(async (req, res, next) => {
+    const article = await require('models/getArticle')(req.params.name)
+    if (!article) return next() // shows the 404 page, unless another route matches
+    if (article.isPrivate) return next(Object.assign(new Error('That article is private'), { status: 403 }))
+    res.render('article', { article })
+  })
+}
+```
+
+The error's message is logged, but is only shown on the page in development mode.
+
 ### Reusable controllers
 
 Sometimes it is also useful to separate controller logic from your routing. This can be done by creating a reusable controller module. Reusable controller modules differ from standard controller modules in that they are meant to be called from within other controllers and do not define routes.
 
 To create a reusable controller, put a file in your controllers directory that accepts `app`, `req`, and `res` arguments with logic that is meant to execute from within a predefined route.
 
-An example of when this might be needed would be having a reusable controller for "404 Not Found" pages:
+An example of when this might be needed would be having a reusable controller for a login page that any route can show:
 
 ```js
-// notFound.js — reusable controller
+// login.js — reusable controller
 module.exports = (app, req, res) => {
-  const model = { content: 'Cannot find this page' }
-  res.status(404)
-  res.render('404', model)
+  res.status(401)
+  res.render('login', { returnTo: req.originalUrl })
 }
 ```
 
@@ -115,19 +151,11 @@ You can then call the reusable controller in any other controller when needed:
 // someController.js
 module.exports = (router, app) => {
   router.route('/whatever').get((req, res) => {
-    // test some logic that could fail
-    // thus triggering the need for the 404 controller
-    if (something) {
-      // logic didn't fail
-      // so render the page normally
-      let model = require('models/dataModel')
-      res.render('whatever', model)
-    }
-    else {
-      // logic failed
-      // so throw the 404 by executing your reusable controller
-      require('controllers/notFound')(app, req, res)
-    }
+    // show the login page instead of this one by executing your reusable controller
+    if (!req.session.userId) return require('controllers/login')(app, req, res)
+
+    const model = require('models/dataModel')()
+    res.render('whatever', model)
   })
 }
 ```

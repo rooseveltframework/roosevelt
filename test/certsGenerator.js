@@ -179,7 +179,17 @@ describe('certs generator', () => {
       assert.strictEqual(fs.existsSync(path.join(elsewhere, 'relativeSecrets')), false, 'nothing should have been written where the command happened to be run')
     })
 
-    it('should say so when https.options names no certificate to write', () => {
+    it('should write cert.pem and key.pem when nothing is configured, and read the .env file first', () => {
+      assert.match(run('certsGenerator.js', []), /Wrote an HTTPS certificate to .*secrets.cert\.pem/)
+      assert.ok(fs.existsSync(path.join(appDir, 'secrets/key.pem')))
+
+      fs.outputFileSync(path.join(appDir, '.env'), 'WHERE_SECRETS_GO=elsewhere')
+      fs.outputFileSync(path.join(appDir, 'roosevelt.config.js'), 'module.exports = { secretsPath: process.env.WHERE_SECRETS_GO }')
+      assert.match(run('certsGenerator.js', []), /Wrote an HTTPS certificate to .*elsewhere.cert\.pem/)
+    })
+
+    it('should say so when the app gets its certificate some other way', () => {
+      writeConfig(appDir, { https: { options: { pfx: 'cert.p12' } } })
       const output = run('certsGenerator.js', [])
 
       assert.match(output, /No certificate was written/)
@@ -407,7 +417,7 @@ describe('certs generator', () => {
       assert.ok(new Date(new X509Certificate(certOnDisk()).validTo) > new Date(), 'the replacement should be valid now')
     })
 
-    it('should replace one of its own whose authority is gone, since nothing would trust it any more', async () => {
+    it('should replace one of its own whose authority is gone, since nothing would trust it anymore', async () => {
       await generate()
       const orphaned = certOnDisk()
       fs.rmSync(caPath, { recursive: true, force: true })

@@ -1,10 +1,11 @@
-const { describe, it, beforeEach, after } = require('node:test')
+const { describe, it, beforeEach, after, afterEach } = require('node:test')
 const rooseveltConfig = require('../config')
 
 const assert = require('assert')
 const fs = require('./util/fs')
 const path = require('path')
 const { execFileSync } = require('child_process')
+const captureLogs = require('./util/captureLogs')
 const roosevelt = require('../roosevelt')
 
 describe('config file', () => {
@@ -76,8 +77,43 @@ describe('config file', () => {
       assert.strictEqual(params(dir, { http: { port: 20008 } }).http.port, 20008)
     })
 
-    it('should carry on when there is no config file at all', () => {
+    it('should continue when there is no config file at all', () => {
       assert.ok(params(freshDir()).http.port, 'the defaults should still apply')
+    })
+  })
+
+  describe('the .env file', () => {
+    afterEach(() => {
+      for (const name of ['FROM_FILE', 'ALREADY_SET', 'HTTPS_PORT']) delete process.env[name]
+    })
+
+    it('should be loaded before the config file, and leave variables that are already set alone', () => {
+      const dir = freshDir()
+      process.env.ALREADY_SET = 'before'
+      fs.outputFileSync(path.join(dir, '.env'), 'FROM_FILE="a value" # a comment\nALREADY_SET=after\nHTTPS_PORT=20011\n')
+      fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), 'module.exports = { favicon: process.env.FROM_FILE, routePrefix: process.env.ALREADY_SET }')
+
+      const { favicon, routePrefix, https } = params(dir)
+      assert.strictEqual(favicon, 'a value')
+      assert.strictEqual(routePrefix, '/before')
+      assert.strictEqual(https.port, 20011, 'variables that roosevelt reads itself can be in it too')
+    })
+
+    it('should be ignored when it is a folder', () => {
+      const dir = freshDir()
+      fs.ensureDirSync(path.join(dir, '.env'))
+      captureLogs.start()
+      params(dir, { logging: { methods: { warn: true } } })
+      assert.strictEqual(captureLogs.stop(), '')
+    })
+
+    it('should be warned about when it cannot be read', { skip: (process.platform === 'win32' || process.getuid() === 0) && 'the file can always be read here' }, () => {
+      const dir = freshDir()
+      fs.outputFileSync(path.join(dir, '.env'), 'FROM_FILE=1')
+      fs.chmodSync(path.join(dir, '.env'), 0)
+      captureLogs.start()
+      params(dir, { logging: { methods: { warn: true } } })
+      assert.match(captureLogs.stop(), /Could not load your app's \.env file: .*EACCES/)
     })
   })
 

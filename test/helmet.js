@@ -4,6 +4,7 @@ const assert = require('assert')
 const fs = require('./util/fs')
 const path = require('path')
 const helmet = require('helmet')
+const { cspNonce } = require('../config')
 const request = require('supertest')
 const captureLogs = require('./util/captureLogs')
 const roosevelt = require('../roosevelt')
@@ -12,7 +13,7 @@ describe('helmet', () => {
   const appDir = path.join(__dirname, 'app/helmet')
 
   // makes an app and returns the headers of a page of it
-  async function headersWith (params, protocol = 'http') {
+  async function headersWith (params, protocol = 'http', host = 'example.com') {
     const app = roosevelt({
       appDir,
       mode: 'production',
@@ -27,7 +28,7 @@ describe('helmet', () => {
       ...params
     })
     await app.initServer()
-    return (await request(app.expressApp).get('/').set('X-Forwarded-Proto', protocol).expect(200)).headers
+    return (await request(app.expressApp).get('/').set({ Host: host, 'X-Forwarded-Proto': protocol }).expect(200)).headers
   }
 
   // gets each directive of a content security policy with a list of its values
@@ -124,12 +125,51 @@ describe('helmet', () => {
     })
   })
 
+  it('should have browsers only use https for the site, but not for localhost, where other apps can run', async () => {
+    const isSent = async (host, helmet) => 'strict-transport-security' in await headersWith({ helmet }, 'https', host)
+
+    for (const host of ['example.com', 'example.com:8443', 'localhost.example.com', 'notlocalhost']) assert.strictEqual(await isSent(host), true, host)
+    for (const host of ['localhost', 'localhost:8443', 'Localhost', 'my-app.localhost:8443']) assert.strictEqual(await isSent(host, { strictTransportSecurity: { maxAge: 100 } }), false, host)
+  })
+
   it('should not be used in development mode, or when it is turned off', async () => {
     for (const params of [{ mode: 'development', frontendReload: { enable: false } }, { helmet: false }]) {
       const headers = await headersWith(params)
 
       assert.strictEqual(headers['content-security-policy'], undefined, JSON.stringify(params))
       assert.strictEqual(headers['x-content-type-options'], undefined, JSON.stringify(params))
+    }
+  })
+
+  it('should be able to allow only the inline scripts that have the nonce of the response they are in', async () => {
+    fs.outputFileSync(path.join(appDir, 'mvc/views/page.html'), '<script nonce="{cspNonce}">start()</script><inline js="inlineScript" nonce="{cspNonce}"></inline><p>{typed}</p>')
+
+    for (const mode of ['production', 'development']) {
+      const app = roosevelt({
+        appDir,
+        mode,
+        makeBuildArtifacts: false,
+        csrfProtection: false,
+        expressSession: false,
+        http: { enable: false },
+        frontendReload: { enable: false },
+        htmlValidator: { enable: false },
+        viewEngine: 'html: teddy',
+        helmet: { contentSecurityPolicy: { directives: { 'script-src': ["'self'", cspNonce] } } },
+        logging: { methods: { http: false, info: false, warn: false } },
+        onServerInit: app => app.get('router').get('/', (req, res) => res.render('page', { inlineScript: 'go()', typed: '<script nonce="{cspNonce}">steal()</script>' }))
+      })
+      await app.initServer()
+
+      const nonces = []
+      for (let i = 0; i < 2; i++) {
+        const { headers, text } = await request(app.expressApp).get('/').expect(200)
+        const [, nonce] = text.match(/^<script nonce="?([\w-]{22})"?>start\(\)<\/script><script nonce="?\1"?>go\(\)<\/script>/) || assert.fail(text)
+        if (mode === 'production') assert.deepStrictEqual(directivesOf(headers)['script-src'], ["'self'", `'nonce-${nonce}'`])
+        assert.strictEqual(text.split(nonce).length, 3, 'only the two scripts in the template should have it, not what a visitor typed')
+        nonces.push(nonce)
+      }
+      assert.notStrictEqual(nonces[0], nonces[1])
     }
   })
 

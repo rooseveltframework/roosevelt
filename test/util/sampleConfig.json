@@ -82,7 +82,9 @@
     "notFound": "value",
     "forbidden": "value",
     "internalServerError": "value",
-    "serviceUnavailable": "value"
+    "serviceUnavailable": "value",
+    "view": "value",
+    "model": null
   },
   "staticsRoot": "value",
   "sitemap": {
@@ -130,14 +132,16 @@
     "sourcePath": "value",
     "bundler": {
       "enable": "value",
-      "module": "value"
+      "module": "value",
+      "options": {}
     },
     "bundles": "value",
+    "output": "value",
     "customBundlerFunction": null,
     "verbose": false
   },
-  "symlinks": "value",
-  "copy": "value",
+  "symlinks": [{ "source": "value", "dest": "value" }],
+  "copy": [{ "source": "value", "dest": "value" }],
   "buildFolder": "value",
   "incrementalBuilds": false,
   "publicFolder": "value",

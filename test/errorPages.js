@@ -129,7 +129,7 @@ describe('error pages', () => {
   })
 
   // starts an app with the routes that a function adds
-  async function startAppWithRoutes (port, addRoutes) {
+  async function startAppWithRoutes (port, addRoutes, params) {
     const rooseveltApp = roosevelt({
       logging: { methods: { http: false } },
       http: { port },
@@ -139,7 +139,8 @@ describe('error pages', () => {
       onBeforeControllers: addRoutes,
       onServerStart: app => {
         context.app = app
-      }
+      },
+      ...params
     })
     await rooseveltApp.startServer()
   }
@@ -170,6 +171,109 @@ describe('error pages', () => {
     assert.ok(res.data.includes('<title>500 Internal Server Error</title>'))
   })
 
+  it('should say what the status of an error means when a route throws one', async () => {
+    await startAppWithRoutes(30481, app => {
+      app.get('/thrown/:status', (req, res, next) => next(Object.assign(new Error('thrown'), { status: Number(req.params.status) })))
+    })
+    for (const [status, title, message] of [
+      [403, 'Forbidden', 'You don&#39;t have permission to access /thrown/403 on this server.'],
+      [404, 'Not Found', 'The requested URL /thrown/404 was not found on this server.'],
+      [410, 'Gone', 'The request for the URL /thrown/410 could not be completed.'],
+      [502, 'Bad Gateway', 'The requested URL /thrown/502 is temporarily unavailable at this time.'],
+      [599, 'Server Error', 'The requested URL /thrown/599 is temporarily unavailable at this time.']
+    ]) {
+      const res = await httpRequest(`http://localhost:30481/thrown/${status}`)
+      assert.strictEqual(res.status, status)
+      assert.ok(res.data.includes(`<title>${status} ${title}</title>`), res.data)
+      assert.ok(res.data.includes(`<p>${message}</p>`), res.data)
+    }
+  })
+
+  describe('in a template of the app\'s own', () => {
+    const template = '<html><head><title>{errorPage.title} - {siteName}</title></head><body><h1>{errorPage.status}</h1><p>{errorPage.message}</p>{errorPage.debugMarkup|s|p}</body></html>'
+
+    async function startAppWithTemplate (port, errorPages, params = {}) {
+      fs.outputFileSync(path.join(appDir, 'mvc/views/oops.html'), template)
+      await startAppWithRoutes(port, app => {
+        app.get('/broken', (req, res, next) => next(new Error('a private reason')))
+        app.post('/form', (req, res) => res.send('sent'))
+      }, { viewEngine: 'html: teddy', errorPages: { view: 'oops', ...errorPages }, ...params })
+    }
+    const get = (path, options) => httpRequest(`http://localhost:${context.app.get('params').http.port}${path}`, options)
+
+    it('should show every error page in it, with the model the app gives it', async () => {
+      await startAppWithTemplate(30483, {
+        model: async (req, res, errorPage) => {
+          if (errorPage.status === 404) errorPage.message = `Nothing at ${req.path}.`
+          return { siteName: 'My site', errorPage: 'not this' }
+        }
+      }, { csrfProtection: true })
+
+      const notFound = await get('/nope')
+      assert.strictEqual(notFound.status, 404)
+      assert.match(notFound.data, /<title>Not Found - My site<\/title>.*<h1>404<\/h1><p>Nothing at \/nope\.<\/p><\/body>/)
+
+      const broken = await get('/broken')
+      assert.strictEqual(broken.status, 500)
+      assert.match(broken.data, /<title>Internal Server Error - My site<\/title>.*<h1>500<\/h1><p>The requested URL \/broken is temporarily unavailable at this time\.<\/p><\/body>/)
+
+      const forbidden = await get('/form', { method: 'POST' })
+      assert.strictEqual(forbidden.status, 403)
+      assert.match(forbidden.data, /<title>Forbidden - My site<\/title>.*<h1>403<\/h1>/)
+
+      context.app.set('roosevelt:state', 'disconnecting')
+      const unavailable = await get('/')
+      assert.strictEqual(unavailable.status, 503)
+      assert.match(unavailable.data, /<title>Service Unavailable - My site<\/title>.*<h1>503<\/h1>/)
+    })
+
+    it('should be set up from a config file, whose functions can require the app\'s models by name', async () => {
+      fs.outputFileSync(path.join(appDir, 'mvc/views/oops.html'), template)
+      fs.outputFileSync(path.join(appDir, 'mvc/models/site.js'), 'module.exports = () => ({ siteName: \'My site\' })')
+      fs.outputFileSync(path.join(appDir, 'roosevelt.config.js'), 'module.exports = { errorPages: { view: \'oops\', model: () => require(\'models/site\')() } }')
+      await startAppWithRoutes(30520, () => {}, { viewEngine: 'html: teddy' })
+      assert.match((await get('/nope')).data, /<title>Not Found - My site<\/title>/)
+    })
+
+    it('should escape the address the message mentions once, and give the template the debug markup in development mode only', async () => {
+      await startAppWithTemplate(30484, {}, { mode: 'development', csrfProtection: true, htmlValidator: { enable: false }, frontendReload: { enable: false } })
+      const notFound = await get('/a&b')
+      assert.ok(notFound.data.includes('<p>The requested URL /a&amp;b was not found on this server.</p>'), notFound.data.slice(0, 400))
+      assert.ok(notFound.data.includes('Route list:'))
+      assert.ok((await get('/form', { method: 'POST' })).data.includes('The most common cause of this error'))
+    })
+
+    it('should use the app\'s own controller for a page that has one', async () => {
+      fs.outputFileSync(path.join(appDir, 'mvc/controllers/5xx.js'), 'module.exports = (app, err, req, res) => res.status(500).send(\'its own page\')')
+      await startAppWithTemplate(30485)
+      assert.strictEqual((await get('/broken')).data, 'its own page')
+      assert.ok((await get('/nope')).data.includes('<h1>404</h1>'))
+    })
+
+    it('should show the default page, and log why, when the model or the template fails', async () => {
+      await startAppWithTemplate(30486, { model: async () => { throw new Error('the database is down') } })
+      const noModel = await get('/nope')
+      assert.strictEqual(noModel.status, 404)
+      assert.ok(noModel.data.includes('<title>404 Not Found</title>'))
+      assert.match(captureLogs.peek(), /errorPages\.view.*the database is down/s)
+
+      await closeServers(context.app)
+      await startAppWithTemplate(30486, { view: 'missing' })
+      const noTemplate = await get('/broken')
+      assert.strictEqual(noTemplate.status, 500)
+      assert.ok(noTemplate.data.includes('<title>500 Internal Server Error</title>'))
+      assert.ok(!noTemplate.data.includes('a private reason'))
+      assert.match(captureLogs.peek(), /Failed to lookup view "missing"/)
+    })
+
+    it('should leave a response that the model sends alone', async () => {
+      await startAppWithTemplate(30487, { model: (req, res) => { res.redirect('/login') } })
+      const res = await get('/nope')
+      assert.strictEqual(res.status, 302)
+      assert.strictEqual(res.headers.location, '/login')
+    })
+  })
+
   it('should log what was thrown when it is not an error', async () => {
     await startAppWithRoutes(30481, app => app.get('/thrownString', (req, res, next) => next('a thrown string')))
     const res = await httpRequest('http://localhost:30481/thrownString')
@@ -192,7 +296,7 @@ describe('error pages', () => {
     let outcome
     try {
       outcome = await httpRequest('http://localhost:30482/halfSent').then(() => 'completed', err => err.code || err.message)
-      await setTimeout(50) // for anything logged afterwards
+      await setTimeout(50) // for anything logged afterward
     } finally {
       console.error = realConsoleError
     }
@@ -201,7 +305,7 @@ describe('error pages', () => {
     assert.ok(!logs.includes('ERR_HTTP_HEADERS_SENT') && !logs.includes('Cannot set headers'), `the error page should not have been rendered over the response: ${logs}`)
   })
 
-  it('should complete the request even though the server was closed in the middle of it, and respond 503 to any other request made afterwards', async () => {
+  it('should complete the request even though the server was closed in the middle of it, and respond 503 to any other request made afterward', async () => {
     fs.copySync(path.join(__dirname, './util/mvc'), path.join(appDir, 'mvc'))
     let stopping
     let signalInFlight

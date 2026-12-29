@@ -7,6 +7,7 @@ const { once } = require('events')
 const Logger = require('roosevelt-logger')
 const certsGenerator = require('./lib/scripts/certsGenerator')
 const sessionSecretGenerator = require('./lib/scripts/sessionSecretGenerator')
+const appLogger = require('./lib/tools/appLogger')
 const appModulePath = require('./lib/tools/appModulePath')
 const { isTrustedByOS, mkcertInstallCommand } = require('./lib/tools/certTrust')
 const docsUrl = require('./lib/tools/docsUrl')
@@ -43,10 +44,21 @@ module.exports = (options = {}, schema) => {
   const servers = [] // the http and https servers, if they are enabled
   const connections = new Set()
   let startupNotice
+  let stopHelperPrograms
   let initializing // the promise of the app being initialized
   let stopping // the promise of the shutdown that is under way
 
+  appLogger.use(logger)
   app.set('params', params) // expose app configuration
+
+  // express gives templates all of the app's settings, which include its configuration and whatever else is given to app.set(), such as a database connection. give them only the ones that view engines use
+  app.locals.settings = {
+    get views () { return app.get('views') },
+    get 'view engine' () { return app.get('view engine') },
+    get 'view cache' () { return app.get('view cache') },
+    get 'view options' () { return app.get('view options') }
+  }
+
   for (const warning of warnings) logger.warn(warning)
   if (params.deprecationChecks === true || (params.deprecationChecks === 'development-mode' && params.mode === 'development')) require('./lib/deprecationChecker')(options, params)
 
@@ -199,6 +211,8 @@ module.exports = (options = {}, schema) => {
       }
     }
 
+    stopHelperPrograms = require('./lib/helperPrograms')(app)
+
     // the address other devices on the network can reach the app at
     const networkAddress = Object.values(os.networkInterfaces()).flat().find(nic => nic.family === 'IPv4' && !nic.internal)?.address || '127.0.0.1'
 
@@ -268,6 +282,7 @@ module.exports = (options = {}, schema) => {
         logger.info('✅', logger.style('green', `${appName} successfully closed all connections and shut down gracefully.`))
         if (await isLate(onAppExit)) logger.error(`${appName} onAppExit event did not finish in time; shutting down without waiting for it`)
       }
+      if (stopHelperPrograms) await isLate(stopHelperPrograms()) // these come last because onAppExit might use them
       clearTimeout(timer)
       if (!args?.persistProcess) process.exit()
 

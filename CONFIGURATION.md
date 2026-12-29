@@ -23,6 +23,17 @@ module.exports = {
 }
 ```
 
+If your app's folder has a file named `.env`, Roosevelt [loads the environment variables in it](./CONFIG-CLI.md) first, so your config file can use them too:
+
+```javascript
+module.exports = {
+  sitemap: {
+    enable: true,
+    baseUrl: process.env.SITE_URL
+  }
+}
+```
+
 ### Setting part of a param
 
 Params that hold an object can be set a piece at a time. Anything you leave out keeps its default, so this turns off request logging without disturbing the other logging settings:
@@ -49,9 +60,10 @@ const path = require('path')
 
 module.exports = {
   symlinks: [
+    'images',
     {
-      source: ref(params => params.js.sourcePath),
-      dest: ref(params => path.join(params.publicFolder, 'js'))
+      source: 'node_modules/leaflet/dist/images',
+      dest: ref(params => path.join(params.publicFolder, 'leaflet'))
     }
   ]
 }

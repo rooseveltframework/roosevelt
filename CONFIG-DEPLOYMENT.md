@@ -2,7 +2,7 @@
 
 - `hostPublic` *[Boolean]*: Whether or not to allow Roosevelt to host the public folder. Default: `true`, but `production-proxy` mode forces it to `false`, since that mode expects a web server in front of your app. Host the public folder through that web server instead, such as Apache or nginx, which are better optimized for serving static files.
 
-- `localhostOnly` *[Boolean]*: Listen only to requests coming from localhost, in every mode. This is useful where HTTP requests to your app are expected to be proxied through a more traditional web server like Apache or nginx, since it stops anything reaching your app except through that web server. Default: `false`, but `production-proxy` mode forces it to `true`.
+- `localhostOnly` *[Boolean]*: Listen only to requests coming from localhost, in every mode. This is useful where HTTP requests to your app are expected to be proxied through a more traditional web server like Apache or nginx, since it stops anything from reaching your app except through that web server. Default: `false`, but `production-proxy` mode forces it to `true`.
 
 - `trustProxy` *[Number, Boolean, or String]*: How many web servers sit in front of your app. Default: `"auto"`, which means Roosevelt picks for you: `1` in `production-proxy` mode, and `false` in every other mode.
 
@@ -20,7 +20,7 @@ With it set correctly, your app sees the visitor's real address in `req.ip`, kno
 
 Those headers are added by whatever is in front of your app, but nothing stops a visitor from sending them too. If your app simply believed every one it received, anyone could claim to be at any address, and claim their connection was encrypted when it was not.
 
-So instead of believing the headers outright, your app counts backwards from the connection it actually received. `trustProxy: 1` means "there is one web server in front of me, so skip the last entry and take the one before it". A visitor cannot forge that, because the entry your app lands on is the one your own web server added.
+So instead of believing the headers outright, your app counts backward from the connection it actually received. `trustProxy: 1` means "there is one web server in front of me, so skip the last entry and take the one before it". A visitor cannot forge that, because the entry your app lands on is the one your own web server added.
 
 This is why the number has to match your setup:
 

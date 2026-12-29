@@ -80,7 +80,7 @@ describe('outputs of deleted sources', () => {
     assert.strictEqual(exists('public/single.txt'), false, 'the copy of the deleted source should have been removed')
   })
 
-  it('should tidy up after a version of roosevelt that named the build cache entry of a copy for its destination alone', async () => {
+  it('should clean up after a version of roosevelt that named the build cache entry of a copy for its destination alone', async () => {
     const cacheFile = path.join(appDir, '.build/buildCache.json')
     await build()
     const cache = fs.readJsonSync(cacheFile)

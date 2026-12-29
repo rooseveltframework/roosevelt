@@ -538,10 +538,12 @@ describe('sqlite session store', () => {
         http: { enable: false },
         https: { enable: false },
         logging: { methods: { http: false, info: false, warn: false, error: false, verbose: false } },
-        expressSession: { resave: false, saveUninitialized: false, cookie: { sameSite: 'strict' }, ...expressSession },
+        expressSession,
         expressSessionStore: { filename: path.join(appDir, 'ownConfig.sqlite') },
         onServerInit: expressApp => {
-          expressApp.get('router').get('/login', (req, res) => { req.session.user = 'someone'; res.send('ok') })
+          const router = expressApp.get('router')
+          router.get('/login', (req, res) => { req.session.user = 'someone'; res.send('ok') })
+          router.get('/look', (req, res) => res.send(String(req.session.user)))
         }
       })
       return app.initServer().then(() => {
@@ -549,6 +551,43 @@ describe('sqlite session store', () => {
         return app.expressApp
       })
     }
+
+    // gets the cookie an app sets when a session is started, without its name and value
+    async function cookieOptions (expressSession) {
+      const expressApp = await startApp(expressSession)
+      expressApp.set('trust proxy', true) // so that a request can say it came over https
+      const [cookie] = (await request(expressApp).get('/login').set('X-Forwarded-Proto', 'https')).headers['set-cookie']
+      return cookie.replace(/^[^;]*; /, '').replace(/Expires=\w+, \d+ \w+ (\d+) [^;]+/, 'Expires=$1')
+    }
+    const farOff = new Date(Date.now() + 347126472000).getUTCFullYear()
+
+    it('should keep the default of every setting the config leaves out', async () => {
+      assert.strictEqual(await cookieOptions({}), `Path=/; Expires=${farOff}; HttpOnly; Secure; SameSite=Strict`)
+      assert.strictEqual(await cookieOptions({ cookie: { sameSite: 'lax' } }), `Path=/; Expires=${farOff}; HttpOnly; Secure; SameSite=Lax`)
+      assert.strictEqual(await cookieOptions({ cookie: { path: '/login', secure: false } }), `Path=/login; Expires=${farOff}; HttpOnly; SameSite=Strict`)
+
+      // a visitor who has nothing in their session is not given one
+      const expressApp = await startApp({ cookie: { sameSite: 'lax' } })
+      const response = await request(expressApp).get('/look')
+      assert.strictEqual(response.text, 'undefined')
+      assert.strictEqual(response.headers['set-cookie'], undefined)
+    })
+
+    it('should let the config turn a default off', async () => {
+      assert.strictEqual(await cookieOptions({ cookie: { maxAge: null, sameSite: false } }), 'Path=/; HttpOnly; Secure')
+      assert.strictEqual(await cookieOptions({ cookie: { expires: new Date('2100-01-02') } }), 'Path=/; Expires=2100; HttpOnly; Secure; SameSite=Strict')
+      assert.ok((await request(await startApp({ saveUninitialized: true })).get('/look')).headers['set-cookie'])
+    })
+
+    it('should keep the defaults of a cookie config that is a function', async () => {
+      const cookie = req => ({ domain: 'example.com', sameSite: req.path === '/login' ? 'lax' : 'strict' })
+      assert.strictEqual(await cookieOptions({ cookie }), `Domain=example.com; Path=/; Expires=${farOff}; HttpOnly; Secure; SameSite=Lax`)
+
+      // over plain http, where a cookie marked https only would not be kept
+      const expressApp = await startApp({ cookie })
+      assert.doesNotMatch(String((await request(expressApp).get('/login')).headers['set-cookie']), /Secure/)
+      assert.match(String((await request(expressApp).get('/look').set('Cookie', 'connect.sid=s%3Aswept.signature')).headers['set-cookie']), /^connect\.sid=; Domain=example\.com;.*SameSite=Strict/)
+    })
 
     it('should sign the session cookie with the app\'s own secret rather than the generated one', async () => {
       const expressApp = await startApp({ secret: 'the app\'s own secret' })

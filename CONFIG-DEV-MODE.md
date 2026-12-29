@@ -46,6 +46,44 @@ Default: *[Object]*
 }
 ```
 
+- `helperPrograms` *[Array of Objects]*: Other programs to run while you work on your app, such as one that catches the mail it sends. Roosevelt starts them with your app, and stops them when your app stops, even if it crashes. Default: `[]`.
+  - `command` *[String]*: The program to run. Either the name of one that is installed on your computer, or the path to one, relative to `cwd`.
+  - `args` *[Array of Strings]*: What to give it on its command line. Default: `[]`.
+  - `cwd` *[String]*: The folder to run it in, relative to your app directory. Default: your app directory.
+  - `env` *[Object]*: Environment variables to give it. Default: `{}`.
+    - Other than these, it only gets the ones that any program may need, such as `PATH` and `HOME`, because the rest of your app's can have secrets in them. To give it all of them, set `env` to `process.env`.
+  - `name` *[String]*: What to call it in the logs. Default: its `command`.
+  - `emoji` *[String]*: What to put in front of its lines in the logs, to tell them apart from other programs'. Default: `"🧰"`.
+  - `url` *[String]*: An address to print when it starts, if it has a page you can open.
+  - `logs` *[Boolean]*: Whether to print everything the program prints. Default: `false`. If the program stops by itself, Roosevelt says so and prints the last of it either way.
+  - `neededFor` *[String]*: What your app needs it for, such as `"logging in"`, which is added to that message.
+  - `modes` *[Array of Strings]*: Which modes to run it in. Default: `["development"]`. Add `"production"` to have it when you try your app out in production mode on your own computer too. On a live server, run the programs your app needs as services of their own instead.
+  - They start after the `onServerInit` event and before `onServerStart`, so anything a program needs to have ready can be done in the first, and anything that needs the program can be done in the second. They stop after `onAppExit`.
+
+Example: *[Array of Objects]*
+
+```javascript
+{
+  helperPrograms: [
+    {
+      name: 'Mailpit', // shows the mail your app sends on a page of its own, instead of sending it
+      emoji: '📬',
+      command: 'mailpit',
+      args: ['--smtp', '127.0.0.1:1025', '--listen', '127.0.0.1:8025'],
+      url: 'http://localhost:8025',
+      neededFor: 'reading the mail your app sends'
+    },
+    {
+      name: 'Meilisearch',
+      command: './meilisearch',
+      cwd: 'search', // the folder the program is in
+      env: { MEILI_MASTER_KEY: process.env.MEILI_MASTER_KEY },
+      neededFor: 'searching'
+    }
+  ]
+}
+```
+
 - `htmlValidator` *[Object]*: Parameters to send to [express-html-validator](https://rooseveltframework.org/docs/express-html-validator).
   - `enable` *[Boolean]*: Enables or disables the built-in HTML validator.
   - `exceptions` *[Object]*: A set of params that can be used to prevent validation in certain scenarios.

@@ -309,7 +309,7 @@ describe('statics pipeline', () => {
       assert.strictEqual(fs.lstatSync(path.join(appDir, 'public/images')).isSymbolicLink(), false)
       assert.strictEqual(fs.readFileSync(copied, 'utf8'), 'the original')
 
-      await roosevelt(appConfig).initServer()
+      await roosevelt({ ...appConfig, symlinks: [] }).initServer()
       assert.strictEqual(fs.existsSync(copied), false)
       assert.strictEqual(fs.readFileSync(original, 'utf8'), 'the original')
     })
@@ -675,6 +675,70 @@ describe('statics pipeline', () => {
       })
 
       assert.ok(captured.includes('already a file that exists'), `expected a destination conflict error, got: ${JSON.stringify(captured.slice(0, 300))}`)
+    })
+
+    describe('that an app gets by default', () => {
+      const image = path.join(appDir, 'statics/images/logo.png')
+      const isLink = name => fs.lstatSync(path.join(appDir, 'public', name)).isSymbolicLink()
+      const init = params => captureInit({ ...appConfig, viewEngine: 'html: teddy', logging: { methods: { http: false, info: false } }, ...params })
+
+      beforeEach(() => fs.outputFileSync(image, 'not really a png'))
+
+      it('should be the images and fonts folders, if the app has them', async () => {
+        assert.strictEqual(await init(), '')
+        assert.deepStrictEqual(fs.readdirSync(path.join(appDir, 'public')), ['images'])
+        assert.ok(isLink('images'))
+
+        fs.outputFileSync(path.join(appDir, 'statics/fonts/a.woff2'), 'not really a font')
+        assert.strictEqual(await init(), '')
+        assert.ok(isLink('images') && isLink('fonts'))
+      })
+
+      it('should give way to anything else that is put there', async () => {
+        fs.outputFileSync(path.join(appDir, 'statics/fonts/a.woff2'), 'not really a font')
+        fs.outputFileSync(path.join(appDir, 'public/fonts/b.woff2'), 'made by something else')
+        fs.outputFileSync(path.join(appDir, 'other/photo.jpg'), 'not really a jpg')
+
+        for (let i = 0; i < 2; i++) {
+          assert.strictEqual(await init({ copy: [{ source: 'other/photo.jpg', dest: 'public/images/photo.jpg' }] }), '')
+          assert.deepStrictEqual(fs.readdirSync(path.join(appDir, 'public/images')), ['photo.jpg'])
+          assert.deepStrictEqual(fs.readdirSync(path.join(appDir, 'public/fonts')), ['b.woff2'])
+          assert.deepStrictEqual(fs.readdirSync(path.join(appDir, 'statics/images')), ['logo.png'])
+        }
+      })
+
+      it('should take over from a copy that is no longer listed', async () => {
+        await init({ copy: ['images'] })
+        assert.strictEqual(isLink('images'), false)
+        await init()
+        assert.ok(isLink('images'))
+        assert.ok(fs.existsSync(image))
+      })
+
+      it('should not be made for an app that lists its own', async () => {
+        await init({ symlinks: [] })
+        assert.deepStrictEqual(fs.readdirSync(path.join(appDir, 'public')), [])
+      })
+    })
+
+    it('should link and copy paths from the statics folder and packages to the public folder when they are strings', async () => {
+      fs.outputFileSync(path.join(appDir, 'package.json'), '{ "version": "1.2.3" }')
+      for (const file of ['images/favicon.ico', 'downloads/a.pdf', 'fonts/a.woff2']) fs.outputFileSync(path.join(appDir, 'statics', file), file)
+      fs.outputFileSync(path.join(appDir, 'node_modules/some-package/dist/some.css'), 'from a package')
+
+      await roosevelt({ ...appConfig, versionedPublic: true, symlinks: ['downloads', 'images/favicon.ico:favicon.ico', 'node_modules/some-package/dist/some.css'], copy: ['fonts', 'images:pictures/large', 'node_modules/some-package/dist:lib/some-package'] }).initServer()
+
+      const publicFolder = path.join(appDir, 'public/1.2.3')
+      assert.deepStrictEqual(fs.readdirSync(publicFolder).sort(), ['downloads', 'favicon.ico', 'fonts', 'lib', 'pictures', 'some.css'])
+      for (const name of ['some.css', 'lib/some-package/some.css']) assert.strictEqual(fs.readFileSync(path.join(publicFolder, name), 'utf8'), 'from a package')
+      for (const [name, contents] of [['downloads/a.pdf', 'downloads/a.pdf'], ['favicon.ico', 'images/favicon.ico'], ['fonts/a.woff2', 'fonts/a.woff2'], ['pictures/large/favicon.ico', 'images/favicon.ico']]) assert.strictEqual(fs.readFileSync(path.join(publicFolder, name), 'utf8'), contents)
+      assert.strictEqual(fs.lstatSync(path.join(publicFolder, 'fonts')).isSymbolicLink(), false)
+      assert.ok(fs.lstatSync(path.join(publicFolder, 'downloads')).isSymbolicLink())
+    })
+
+    it('should log an error when a symlink that is a string leads nowhere', async () => {
+      const captured = await captureInit({ ...appConfig, logging: { methods: { http: false, info: false } }, symlinks: ['images'] })
+      assert.match(captured, /Symlink source ".*statics.images" does not exist/)
     })
 
     it('should remove broken symlinks from the public folder', async () => {

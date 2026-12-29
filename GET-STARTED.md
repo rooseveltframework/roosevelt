@@ -70,7 +70,7 @@ Below is the default directory structure for an app created using the Roosevelt 
 
 ### Application logic
 
-- `app.js` or `build.js`: Entry point to your application. Feel free to rename this, but make sure to update `package.json`'s references to it. It defaults to `app.js` when building a multi-page app or a single page app. It defaults to `build.js` when building a static site generator.
+- `app.js` or `test-server.js`: Entry point to your application. Feel free to rename this, but make sure to update `package.json`'s references to it. It defaults to `app.js` when building a multi-page app or a single page app. It defaults to `test-server.js` when building a static site generator.
 - `lib`: A folder for any includable JS files that don't belong in any of the other directories. It has been added to the `require` stack so you can simply `require('lib/someFile')`.
 - `mvc`: Folder for models, views, and controllers.
   - `controllers`: Folder for controller files; the "C" in MVC. This is where your HTTP routes will go.
@@ -97,6 +97,7 @@ Below is the default directory structure for an app created using the Roosevelt 
 
 ### Application infrastructure
 
+- `.env`: A file you can create to keep environment variables in, such as your database's password. Roosevelt loads it when your app starts. It should not be committed to git.
 - `.gitignore`: A standard file which contains a list of files and folders to ignore if your project is in a [git](https://git-scm.com/) repo. Delete it if you're not using git. The default `.gitignore` file contains many common important things to ignore, however you may need to tweak it to your liking before committing a fresh Roosevelt app to your git repo.
 - `node_modules`: A standard folder created by Node.js where all modules your app depends on (such as Roosevelt) are installed to. This folder is created when installing dependencies using the `npm i` command. It is added to `.gitignore` by default because it is considered a build artifact.
 - `package.json`: A file common to most Node.js apps for configuring your app.

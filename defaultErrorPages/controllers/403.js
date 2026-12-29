@@ -1,5 +1,4 @@
 const docsUrl = require('../../lib/tools/docsUrl')
-const escapeHtml = require('../../lib/tools/escapeHtml')
 const sendErrorPage = require('../sendErrorPage')
 
 module.exports = (app, req, res) => {
@@ -12,5 +11,5 @@ module.exports = (app, req, res) => {
   }
 
   res.setHeader('Connection', 'close')
-  sendErrorPage(req, res, { status: 403, heading: 'Forbidden', text: `You don't have permission to access ${escapeHtml(req.url)} on this server.`, extra })
+  return sendErrorPage(req, res, 403, extra)
 }
