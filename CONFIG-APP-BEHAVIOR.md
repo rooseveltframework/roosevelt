@@ -16,6 +16,32 @@ Default: *[Object]*
 }
 ```
 
+- `canonicalUrls` *[Boolean or Object]*: Give each page one address, and redirect the others to it. Express ignores capitals and a slash on the end of an address, so a route for `/about` also answers `/About` and `/about/`, and search engines treat each of those as a page of its own. Default: `true`.
+  - A page's address is the way you write its route. If it should end with a slash, such as because the page has relative links in it, write the route with one, such as `/docs/`.
+  - What a route's parameters and wildcards match is left as it is, so `/Profile/Jo` leads to `/profile/Jo`, not to `/profile/jo`.
+  - This covers the routes in your controllers. Addresses that something else could answer are left alone, such as those of a folder or another Express app that you add with `app.use()`.
+  - Set it to `false` if something else already decides how your addresses are written, such as a web server in front of your app that adds a slash to the end of each one. Otherwise the two could redirect to each other forever.
+  - To configure it, supply an object:
+    - `lowercase` *[Boolean]*: Do the same with what parameters and wildcards match: put it in lowercase, without a slash on the end. Use this if every page on your site has a lowercase address. Default: `false`.
+    - `keepCapitals` *[Array of Strings]*: Addresses that `lowercase` leaves alone. Supports wildcard matching. Default: `[]`.
+
+Example for a site with lowercase addresses, apart from the usernames in them: *[Object]*
+
+```javascript
+{
+  canonicalUrls: {
+    lowercase: true, // /Articles/My-Trip/ leads to /articles/my-trip
+    keepCapitals: ['/profile/*'] // /Profile/Jo/ leads to /profile/Jo
+  }
+}
+```
+
+- `cleanText` *[Boolean]*: Clean up the text in each request before your app gets it. Default: `true`.
+  - Line breaks in forms become `\n`. Browsers send each one as `\r\n`, which is two characters, so text that fits a textarea's `maxlength` could be too long by the time your app checks it.
+    - This is not done to JSON, or on the routes in `csrfProtection.exemptions`, since other servers post to those, and some of them sign exactly what they send.
+  - NUL characters (`\0`) are taken out of `req.body`, and an address with one in it gets a 400 error. Nobody types them, and some databases, such as PostgreSQL, fail on them.
+  - This does not make text safe to put in HTML or in a database query, so you still have to escape it there.
+
 - `csrfProtection` *[Boolean or Object]*: Whether to enable [Cross-Site Request Forgery](https://en.wikipedia.org/wiki/Cross-site_request_forgery) protection. Roosevelt asks the browser where each request came from and refuses any request that changes data unless the browser says it came from your own site, which browsers [report themselves](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site) and page scripts cannot forge. Default: `true`.
   - To disable the feature entirely, set it to false. To configure it, supply an object.
   - In the object:
@@ -295,7 +321,7 @@ Default: *[Object]*
       }
       ```
     - Keys can be patterns: `*` matches one part of a path and `**` matches any number of them, so `"/admin/**"` covers everything under `/admin`, while `"/admin/*"` would miss `/admin/users/new`.
-  - `noindexExcluded` *[Boolean]*: Tell search engines not to list the pages at routes the routes file marks `false`, such as `/account` or `/admin/**`, by sending them with an `X-Robots-Tag: noindex` header, so that a route left out of the sitemap is also kept out of search results. A route marked `false` is always one someone decided on, since a route nobody has reviewed yet is `null`, and gets no header. The header is also sent at the other addresses Express serves the same route at: with different capitalization, or with a slash on the end. To leave a route out of the sitemap without keeping it out of search results, set this to `false`. A controller can also send an `X-Robots-Tag` header of its own, which replaces this one. Default: `true`.
+  - `noindexExcluded` *[Boolean]*: Tell search engines not to list the pages at routes the routes file marks `false`, such as `/account` or `/admin/**`, by sending them with an `X-Robots-Tag: noindex` header, so that a route left out of the sitemap is also kept out of search results. A route marked `false` is always one someone decided on, since a route nobody has reviewed yet is `null`, and gets no header. If `canonicalUrls` is off, the header is also sent at the other addresses Express serves the same route at: with different capitalization, or with a slash on the end. To leave a route out of the sitemap without keeping it out of search results, set this to `false`. A controller can also send an `X-Robots-Tag` header of its own, which replaces this one. Default: `true`.
   - `urls` *[Function]*: A function that returns more URLs to list, for pages your app makes itself that `routesFile` cannot cover, such as the pages behind a route with parameters, built from a database. Default: `null`.
     - Example: `urls: async app => (await getArticles()).map(article => ({ loc: article.route, lastmod: article.updated }))`
     - Each URL can be a path or a full URL, or an object with a `loc` and a `lastmod`. Give a `lastmod` only when you know when the page last changed, since search engines stop trusting one that is always the time the sitemap was made. An object can also have a `changefreq` and a `priority`, but Google ignores both, so there is little point.
@@ -305,9 +331,9 @@ Default: *[Object]*
   - `robotsTxt` *[Boolean or String]*: Serve a `robots.txt` that points to the sitemap. When `true`, it allows everything. When a path to a file, relative to your app's folder, such as `"mvc/views/robots.txt"`, it is that file, with the line pointing to the sitemap added unless the file has it already. It is read on every request, so edits to it show up right away. An app with a `robots.txt` route or public file of its own keeps it, and can add the line pointing to the sitemap with `app.get('sitemap').robotsLine()`. Apps made with the app generator have such a route in `mvc/controllers/robots.txt.js`, so delete that file to have Roosevelt serve your `robots.txt` instead. Default: `true`.
   - `file` *[Boolean]*: Also write the sitemap, and the `robots.txt` above, into the public folder when the app builds, for a static site whose web server serves its files without Roosevelt. The `robots.txt` is written again on later builds, so edits to the file `robotsTxt` names reach it, unless it has been edited in the public folder since, or the app put one of its own there, which is left as it is. Default: `false`.
   - A sitemap only helps when the pages it lists agree with it: each should load without a redirect, not ask to be kept out of search results, and not name another page as its canonical URL.
-    - A page's canonical URL is the one address search engines should list it at. The same page can often be reached at more than one address, such as with a query string or without one, over `http` or `https`, or with a trailing slash or without one, and search engines treat each address as a page of its own unless the page says which one it is. It says so with a `<link rel="canonical" href="https://example.com/page">` tag in its `<head>`, and search engines then list that address, and count links to the others as links to it. A sitemap that lists a different address than the one a page names as canonical is contradicting it, and search engines may ignore the sitemap's URL.
+    - A page's canonical URL is the one address search engines should list it at. The same page can often be reached at more than one address, such as with a query string or without one, or over `http` or `https`, and search engines treat each address as a page of its own unless the page says which one it is. It says so with a `<link rel="canonical" href="https://example.com/page">` tag in its `<head>`, and search engines then list that address, and count links to the others as links to it. A sitemap that lists a different address than the one a page names as canonical is contradicting it, and search engines may ignore the sitemap's URL.
   - The `sitemap` Express variable has two methods to keep the pages and the sitemap agreeing:
-    - `app.get('sitemap').canonical(req, loc)` makes a page's canonical URL for the `<link rel="canonical">` tag. 
+    - `app.get('sitemap').canonical(req, loc)` makes a page's canonical URL for the `<link rel="canonical">` tag. It is written the way the page's route is, whichever address the request was made to.
     - `app.get('sitemap').verify(options)` can be used to verify the sitemap is well-formed in automated tests. It requests every URL the sitemap lists and resolves to `{ checked, problems }`, where each problem is a `{ loc, problem }` for a URL that does not load, redirects, says not to list it, or names another page as canonical. `options.origin` is where to request them from instead of the address they are listed at, such as `"http://localhost:8080"`. `options.request` is a function of your own for making each request, which is given the URL and returns `{ status, headers, body }`. `options.rejectUnauthorized` can be set to `false` to accept a certificate made for testing. `options.concurrency` is how many requests to make at once, which is 10 by default.
 
 Example for a site with articles in a database: *[Object]*

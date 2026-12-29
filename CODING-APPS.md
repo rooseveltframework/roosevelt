@@ -129,6 +129,22 @@ module.exports = (router, app) => {
 
 The error's message is logged, but is only shown on the page in development mode.
 
+### Example route that sends people back to where they were
+
+To redirect to an address that comes from a request, such as the page someone was on before they logged in, use `res.redirectLocal`. It takes the same arguments as Express's [`res.redirect`](https://expressjs.com/en/api.html#res.redirect):
+
+```js
+// someController.js
+module.exports = (router, app) => {
+  router.route('/login').post(async (req, res) => {
+    req.session.userId = await require('models/logIn')(req.body)
+    res.redirectLocal(303, req.body.returnTo) // from a hidden field in the login form
+  })
+}
+```
+
+It only leads to addresses on your own site, and leads to the home page instead of to any other. With `res.redirect`, someone could share a link to your login page that sends people on to a site of theirs, such as a copy of yours that asks for their password again.
+
 ### Reusable controllers
 
 Sometimes it is also useful to separate controller logic from your routing. This can be done by creating a reusable controller module. Reusable controller modules differ from standard controller modules in that they are meant to be called from within other controllers and do not define routes.

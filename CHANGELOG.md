@@ -1,3 +1,17 @@
+## 0.35.2
+
+- Breaking: Changed pages to have one address each. Express ignores capitals and a slash on the end of an address, so a route for `/about` also answered `/About` and `/about/`, which search engines treat as pages of their own. Those two now redirect to `/about`, the way the route is written. The new `canonicalUrls` param can turn this off, or do the same with the parts of an address that a route's parameters match. To migrate:
+  - If a page's address should end with a slash, such as because the page has relative links in it, write its route with one.
+  - If a program that does not follow redirects uses one of your addresses, such as a health check, have it use the address the way its route is written.
+  - If something else adds a slash to the end of your addresses, such as a web server in front of your app, set `canonicalUrls` to `false`, or the two will redirect to each other forever.
+- Breaking: Changed line breaks in the text from a form to be `\n`, the way a textarea's `maxlength` counts them. Browsers send `\r\n`. NUL characters, which some databases fail on, are now taken out of `req.body`, and an address with one in it gets a 400 error. The new `cleanText` param can turn all of this off. To migrate:
+  - Change code that looks for `\r\n` in the text from a form to look for `\n`.
+  - If another server posts forms to your app and signs what is in them, list the routes it uses in `csrfProtection.exemptions`, so that the text it signed stays as it is.
+- Added `res.redirectLocal`, which works like `res.redirect`, but only leads to addresses on your own site. Use it for an address that comes from a request, such as the page to go back to after someone logs in.
+- Fixed `app.get('sitemap').canonical()` naming the address a request was made to, such as `/About/`, rather than the page's own.
+- Fixed the error pages for another Express app that is added to the router, such as with `router.use('/blog', blog)`. A page missing from one was a 500 error in Express 5, and stopped the whole app in Express 4.
+- Updated dependencies.
+
 ## 0.35.1
 
 - Fixed pages that use `cspNonce` being downloaded again on every visit. A browser that already has the page now keeps using it unless something other than the nonce has changed.
