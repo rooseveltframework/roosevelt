@@ -18,7 +18,43 @@
   - `notFound` *[String]*: Your [404 Not Found](https://en.wikipedia.org/wiki/HTTP_404) error page. Default: `"404.js"`.
   - `internalServerError` *[String]*: Your [5xx Internal Server Error](https://en.wikipedia.org/wiki/List_of_HTTP_status_codes#5xx_Server_errors) error page. Default: `"5xx.js"`.
   - `serviceUnavailable` *[String]*: Your [503 Service Unavailable](https://en.wikipedia.org/wiki/List_of_HTTP_status_codes#5xx_Server_errors) error page. Default: `"503.js"`.
+  - `view` *[String]*: A view to show Roosevelt's default error pages in, so that they look like the rest of your site. It is used for each of the pages above that you have not made a controller for. Default: `null`, which shows them in a plain page.
+    - The view is given a variable named `errorPage` with the following in it:
+      - `status`: The HTTP status, such as `404`.
+      - `title`: What that status is called, such as `Not Found`.
+      - `message`: A sentence that says what happened, such as `The requested URL /nope was not found on this server.`
+      - `debugMarkup`: The HTML described below. It is empty outside of development mode.
+    - If the view fails, or the model below does, such as because your database is down, Roosevelt logs why and shows the plain page instead.
+  - `model` *[Function]*: A function that returns the rest of the view's model, such as what your layout needs. It is given the request, the response, and `errorPage`, whose text it can change. It can be async. Default: `null`.
   - In development mode, Roosevelt sets `res.locals.debugMarkup` before showing any of these pages: HTML you can add to your own error pages that prints the error if there is one, lists the routes, and adds some inline JavaScript that serializes the request's `err`, `req`, and `res` objects so you can examine them in the browser's developer tools. It is made for that request only, and only when an error page is about to be shown. A template rendered with `res.render` gets it as `debugMarkup` along with the rest of `res.locals`.
+
+Example that shows every error page in your site's own layout: *[Object]*
+
+```javascript
+{
+  errorPages: {
+    view: 'error', // mvc/views/error.html
+    model: async (req, res, errorPage) => {
+      const model = await require('models/global')(req, res) // what the layout needs on every page
+      model.pageTitle = errorPage.title
+      return model
+    }
+  }
+}
+```
+
+The view can then be as short as this:
+
+```html
+<include src="layouts/main">
+  <arg pageContent>
+    <p>{errorPage.message}</p>
+    {errorPage.debugMarkup|s|p}
+  </arg>
+</include>
+```
+
+Apps generated with the app generator, other than static sites, come with error pages like this.
 
 - `modelsPath` *[String]*: Relative path on filesystem to where your model files are located. Default: `"mvc/models"`.
 

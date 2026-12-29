@@ -1,4 +1,4 @@
-// makes a request on a connection that is closed afterwards, and returns { status, headers, data }
+// makes a request on a connection that is closed afterward, and returns { status, headers, data }
 const http = require('http')
 const { text } = require('stream/consumers')
 

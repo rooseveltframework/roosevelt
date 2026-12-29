@@ -25,7 +25,7 @@ Continuous integration runs the suite against every combination Roosevelt claims
 npm install express@4 --no-save
 ```
 
-Run `npm i` afterwards to put your usual version back.
+Run `npm i` afterward to put your usual version back.
 
 ## Release process
 

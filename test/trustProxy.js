@@ -173,6 +173,23 @@ describe('trusting a proxy', () => {
       assert.ok(captured.includes('X-Forwarded-Proto'), 'and should name the header a misconfigured web server is usually missing')
     })
 
+    it('should say so for a session config of the app\'s own, unless it decides for itself whether the cookie is https only', async () => {
+      const logging = { methods: { http: false, info: false } }
+      captureLogs.start()
+      await (await startAppBehindProxyWithSessions({ logging, expressSession: { cookie: { sameSite: 'lax' } } }, 'http'))()
+      assert.match(captureLogs.stop(), /not marked HTTPS only/)
+    })
+
+    it('should stay quiet when the app says the cookie does not have to be https only', async () => {
+      captureLogs.start()
+      const ask = await startAppBehindProxyWithSessions({ logging: { methods: { http: false, info: false } }, expressSession: { cookie: { secure: false } } }, 'http')
+      const cookie = await ask()
+      const captured = captureLogs.stop()
+
+      assert.ok(cookie)
+      assert.doesNotMatch(captured, /not marked HTTPS only/)
+    })
+
     it('should stay quiet when the cookie is https only', async () => {
       captureLogs.start()
       const ask = await startAppBehindProxyWithSessions({ logging: { methods: { http: false, info: false } } })

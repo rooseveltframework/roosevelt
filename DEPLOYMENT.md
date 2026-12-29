@@ -95,13 +95,9 @@ req.session.regenerate(err => {
 
 See also `expressSession` in the configuration docs.
 
-## Use CSRF tokens on untrusted subdomains
-
-If anything untrusted is hosted on a subdomain you share, such as user uploaded content or a separate app someone else runs, set `csrfProtection.requireTokens` to `true`. Browsers report a request from another subdomain of your own site the same way they report one of your own pages, so tokens are the only thing that distinguishes them.
-
 ## Configure trusted domains
 
-If another site is expected to post to your app, such as a payment provider sending a callback, add it to `csrfProtection.trustedOrigins`.
+If another site is expected to post to your app, such as a payment provider sending a callback, add it to `csrfProtection.trustedOrigins`. Another subdomain of your own site counts as another site.
 
 ## Exempt special requests from CSRF protection
 

@@ -69,12 +69,24 @@ describe('cross-site request blocking', () => {
       assert.strictEqual(response.text, 'changed')
     })
 
-    it('should allow a POST the browser reports as same-site', async () => {
-      const expressApp = await startApp(config)
+    it('should block a POST from another subdomain or port of the site, and say so', async () => {
+      captureLogs.start()
+      const expressApp = await startApp(config, true, true)
+      const response = await request(expressApp).post('/change').set('Sec-Fetch-Site', 'same-site').set('Origin', 'https://blog.example.com')
+      const captured = captureLogs.stop()
 
-      const response = await request(expressApp).post('/change').set('Sec-Fetch-Site', 'same-site')
+      assert.strictEqual(response.status, 403)
+      assert.match(captured, /came from another subdomain or port of your site\. Add https:\/\/blog\.example\.com to `csrfProtection\.trustedOrigins`/)
+    })
 
-      assert.strictEqual(response.text, 'changed')
+    it('should not suggest trusting an origin that the browser did not name', async () => {
+      captureLogs.start()
+      const expressApp = await startApp(config, true, true)
+      await request(expressApp).post('/change').set('Sec-Fetch-Site', 'cross-site').set('Origin', 'null')
+      const captured = captureLogs.stop()
+
+      assert.match(captured, /came from another site\. It did not say which one, so add this route to `csrfProtection\.exemptions`/)
+      assert.doesNotMatch(captured, /trustedOrigins/)
     })
 
     it('should reject a POST with no Sec-Fetch-Site header', async () => {
@@ -189,39 +201,6 @@ describe('cross-site request blocking', () => {
     })
   })
 
-  describe('sameSite warning', () => {
-    // starts an app and returns what it logged
-    async function captureStartup (expressSession) {
-      captureLogs.start()
-      await startApp(true, expressSession, true)
-      return captureLogs.stop()
-    }
-
-    it('should warn when a supplied session config leaves sameSite unset', async () => {
-      const captured = await captureStartup({ resave: false, saveUninitialized: false, cookie: {} })
-
-      assert.ok(captured.includes('sameSite'), `expected a sameSite warning, got: ${JSON.stringify(captured.slice(0, 400))}`)
-    })
-
-    it('should not warn when a supplied session config sets sameSite to strict', async () => {
-      const captured = await captureStartup({ resave: false, saveUninitialized: false, cookie: { sameSite: 'strict' } })
-
-      assert.doesNotMatch(captured, /sameSite/)
-    })
-
-    it('should not warn when a supplied session config sets sameSite to lax', async () => {
-      const captured = await captureStartup({ resave: false, saveUninitialized: false, cookie: { sameSite: 'lax' } })
-
-      assert.doesNotMatch(captured, /sameSite/)
-    })
-
-    it('should warn when a supplied session config sets sameSite to none', async () => {
-      const captured = await captureStartup({ resave: false, saveUninitialized: false, cookie: { sameSite: 'none' } })
-
-      assert.ok(captured.includes('sameSite'), 'sameSite=none gives up the protection, so it should warn')
-    })
-  })
-
   describe('trusted origins', () => {
     const config = { trustedOrigins: ['https://payments.example.com'] }
 
@@ -232,6 +211,17 @@ describe('cross-site request blocking', () => {
         .post('/change')
         .set('Sec-Fetch-Site', 'cross-site')
         .set('Origin', 'https://payments.example.com')
+
+      assert.strictEqual(response.text, 'changed')
+    })
+
+    it('should allow a POST from another subdomain that is a trusted origin', async () => {
+      const expressApp = await startApp({ trustedOrigins: ['https://blog.example.com'] })
+
+      const response = await request(expressApp)
+        .post('/change')
+        .set('Sec-Fetch-Site', 'same-site')
+        .set('Origin', 'https://blog.example.com')
 
       assert.strictEqual(response.text, 'changed')
     })
@@ -311,6 +301,17 @@ describe('cross-site request blocking', () => {
         const response = await request(expressApp).post('/change').set('Sec-Fetch-Site', 'cross-site').set('X-CSRF-TOKEN', csrfToken).set('Cookie', cookie)
 
         assert.strictEqual(response.text, 'changed')
+      })
+
+      it('should require a token from a POST from another subdomain', async () => {
+        const expressApp = await startApp(config)
+        const { csrfToken, cookie } = await getTokenAndCookie(expressApp)
+
+        const response = await request(expressApp).post('/change').set('Sec-Fetch-Site', 'same-site')
+        assert.strictEqual(response.status, 403)
+
+        const withToken = await request(expressApp).post('/change').set('Sec-Fetch-Site', 'same-site').set('X-CSRF-TOKEN', csrfToken).set('Cookie', cookie)
+        assert.strictEqual(withToken.text, 'changed')
       })
 
       it('should still trust the header for a same-origin POST', async () => {

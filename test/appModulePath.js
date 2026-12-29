@@ -25,6 +25,19 @@ describe('app module path', () => {
     assert.strictEqual(require(path.join(appDir, 'consumer.js')), 'the app model')
   })
 
+  it('should make a folder requirable by name in files that were loaded before it was added', () => {
+    fs.outputFileSync(path.join(appDir, 'late/models/lateModel.js'), "module.exports = 'a model from a folder added late'\n")
+    fs.outputFileSync(path.join(appDir, 'early.js'), "module.exports = () => require('models/lateModel')\n")
+    fs.outputFileSync(path.join(appDir, 'node_modules/earlydep/index.js'), "module.exports = () => require('models/lateModel')\n")
+    const early = require(path.join(appDir, 'early.js'))
+    const earlyDependency = require(path.join(appDir, 'node_modules/earlydep/index.js'))
+    assert.throws(early, { code: 'MODULE_NOT_FOUND' })
+
+    appModulePath.addPath(path.join(appDir, 'late'))
+    assert.strictEqual(early(), 'a model from a folder added late')
+    assert.throws(earlyDependency, { code: 'MODULE_NOT_FOUND' })
+  })
+
   it('should not let code inside node_modules reach the app by name', () => {
     assert.strictEqual(require(path.join(appDir, 'node_modules/somedep/index.js')), 'could not reach the app', 'a dependency resolving the app\'s own model names would be able to shadow or steal them')
   })
@@ -38,7 +51,7 @@ describe('app module path', () => {
       fs.outputFileSync(path.join(otherDir, 'helpers/probeHelper.js'), "module.exports = 'the app helper'\n")
       fs.outputFileSync(path.join(appDir, 'otherConsumer.js'), "module.exports = require('helpers/probeHelper')\n")
       assert.doesNotThrow(() => appModulePath.addPath(otherDir))
-      assert.strictEqual(require(path.join(appDir, 'otherConsumer.js')), 'the app helper', 'modules loaded afterwards should still find the path')
+      assert.strictEqual(require(path.join(appDir, 'otherConsumer.js')), 'the app helper', 'modules loaded afterward should still find the path')
     } finally {
       if (main) main.paths = paths
     }

@@ -1,3 +1,26 @@
+## 0.35.0
+
+- Breaking: Changed the `settings` variable that Express gives templates to only have the settings that view engines use: `views`, `view engine`, `view cache`, and `view options`. It used to have all of them, including your app's configuration and anything you gave to `app.set()`, such as a database connection, which a page could show by mistake. In Teddy, a visitor could make one do so by typing a tag into text that the page shows without the `|p` flag. If your templates use another setting, add it to `app.locals`, such as `app.locals.version = app.get('appVersion')`, or set `app.locals.settings = app.settings` to have them all again.
+- Breaking: Changed `csrfProtection` to refuse requests that change data when they come from another subdomain or port of your own site, since someone else could be running it. Roosevelt used to accept them. To migrate, add any you expect to `csrfProtection.trustedOrigins`, such as `https://www.example.com` if a form there submits to `https://example.com`. You no longer need to set `csrfProtection.requireTokens` to `true` to protect against untrusted subdomains.
+- Breaking: Changed `expressSession` to keep the default of every setting your own config leaves out, like other params do. Setting only `cookie.sameSite`, for example, used to turn the rest off, so the cookie was no longer marked HTTPS only or kept once the browser closed, and every visitor was given a session. If your config leaves these out, set them to keep what you had:
+  - `cookie.sameSite`, which is now `"strict"`. Set it to `"lax"` if users log in on another site that sends them back to yours, or they will arrive without their session.
+  - `cookie.maxAge`, which is now about 11 years. Set it to `null` to end sessions when the browser is closed.
+  - `resave` and `saveUninitialized`, which are now `false`.
+- Changed Roosevelt to load the environment variables in your app's `.env` file, if it has one, before it reads your config. Variables that are already set are left as they are.
+- Changed the default of `symlinks` from none to `['images', 'fonts']`, for apps that have those folders in their statics folder and do not put anything else in the same place. Set it to `[]` if you do not want them to be public.
+- Changed `req.body` to be an empty object when a request has no body, as it is in Express 4. Express 5 leaves it `undefined`, so a route that looked for a field in a form that was submitted empty would fail with a 500 error.
+- Changed `https.options` to use `cert.pem` and `key.pem` from the secrets folder unless your config says otherwise, so turning on HTTPS is all it takes to have it in development mode. An app that turns on HTTPS without a certificate in production mode now says so and does not start. It used to start a server that no browser could connect to.
+- Changed `helmet` to not send the `Strict-Transport-Security` header on `localhost`, where it had browsers use HTTPS for every other app on your computer too.
+- Changed the default error pages to say what the status of an error means when a route throws one with a `status` of 403 or 404.
+- Added `require('roosevelt/logger')`, which gives any file your app's logger, including ones that are not given the app, such as models.
+- Added `helperPrograms` param, which runs other programs while you work on your app, such as one that catches the mail it sends. They stop when your app does, even if it crashes.
+- Added `errorPages.view` and `errorPages.model` params, which show Roosevelt's default error pages in a template of your own, so you no longer need a controller for each one to put them in your site's layout.
+- Added `cspNonce` to `roosevelt/config`, which lets a content security policy allow the inline scripts in your own templates and no others. Add it to `script-src` in `helmet.contentSecurityPolicy`, and write `<script nonce="{cspNonce}">` in your templates. You no longer need to work out a hash for each script.
+- Added support for strings in `js.bundles`, such as `'main.js:main.min.js'`, which work the same way as those in `css.allowlist`. Added `js.bundler.options` and `js.output` params to go with them.
+- Added support for strings in `symlinks` and `copy`, such as `'images'` or `'node_modules/some-package/some-file.css:lib/some-file.css'`, which go from the statics folder or a package to the public folder.
+- Fixed functions in `roosevelt.config.js`, such as `onServerInit`, not being able to require your app's files by name, such as `require('models/articles')`.
+- Updated dependencies.
+
 ## 0.34.12
 
 - Added "did you mean?" suggestions for misspelled params, modes, session store presets, JS bundlers, CSS preprocessors, and bundle `env` values.

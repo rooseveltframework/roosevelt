@@ -71,6 +71,35 @@ describe('view engines', () => {
     })
   })
 
+  describe('the settings that templates get', () => {
+    it('should not let a page show the app\'s other settings, even through text that a visitor typed', async () => {
+      fs.outputFileSync(path.join(appDir, 'mvc/views/page.html'), '<p>{typed}</p>')
+      const app = await makeApp({
+        viewEngine: 'html: teddy',
+        onServerInit: app => {
+          app.set('db', { password: 'hunter2' })
+          app.get('router').route('/').get((req, res) => res.render('page', { typed: req.query.typed }))
+        }
+      })
+
+      for (const tag of ['{settings.db.password}', '{settings.params.appDir}']) {
+        const res = await request(app).get('/').query({ typed: tag }).expect(200)
+        assert.strictEqual(res.text, `<p>${tag}</p>`)
+      }
+    })
+
+    it('should be the ones that view engines use, as they are at the time', async () => {
+      const app = await makeApp({ viewEngine: 'html: teddy', onServerInit: app => app.set('view options', { layout: 'main' }) })
+
+      assert.deepStrictEqual({ ...app.locals.settings }, {
+        views: app.get('views'),
+        'view engine': 'html',
+        'view cache': app.get('view cache'),
+        'view options': { layout: 'main' }
+      })
+    })
+  })
+
   describe('when makeBuildArtifacts is off', () => {
     const view = path.join(appDir, 'mvc/views/page.html')
     const component = '<time-ago label="yesterday"></time-ago><template id="time-ago"><time>${label}</time></template>' // eslint-disable-line no-template-curly-in-string

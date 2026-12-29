@@ -18,7 +18,7 @@ describe('roosevelt.js', () => {
   const appDir = path.join(__dirname, 'app/rooseveltTest')
   const port = 30121
   const url = `http://localhost:${port}`
-  const httpsServer = { enable: true, port: 30005, autoCert: false }
+  const httpsServer = { enable: true, port: 30005, autoCert: false, options: { cert: null } } // it does not need a certificate to listen
   let app
 
   function makeApp (options) {
@@ -184,10 +184,11 @@ describe('roosevelt.js', () => {
     }
   })
 
-  it('should reject with a clear error when the HTTPS cert is empty', async () => {
-    makeApp({ http: { enable: false }, https: { ...httpsServer, options: { cert: 'not a certificate', key: 'not a key' } } })
-
-    await assert.rejects(app.startServer(), /HTTPS cert appears to be empty.*roosevelt-generate-certs/)
+  it('should reject with a clear error when the HTTPS cert is empty or missing', async () => {
+    for (const options of [{ cert: 'not a certificate', key: 'not a key' }, undefined]) {
+      makeApp({ http: { enable: false }, https: { ...httpsServer, options } })
+      await assert.rejects(app.startServer(), /HTTPS cert appears to be empty.*roosevelt-generate-certs/)
+    }
   })
 
   it('should reject with a clear error when the HTTPS options cannot be used for another reason', async () => {

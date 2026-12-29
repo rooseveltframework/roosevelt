@@ -63,6 +63,7 @@ Roosevelt supplies several variables to Express that you may find handy. Access 
 - `httpsServer`: The [https server](https://nodejs.org/api/https.html#https_class_https_server) created by Roosevelt.
 - `jsPath`: Full path on the file system to where your app's JS source files are located.
 - `logger`: The [roosevelt-logger](https://rooseveltframework.org/docs/roosevelt-logger) module Roosevelt uses internally. Used for console logging. To color a log or part of one, use its `style` method, e.g. `logger.log(logger.style('green', 'text'))`.
+  - Files that are not given the app, such as models, can get the same logger with `require('roosevelt/logger')`.
 - `modelsPath`: Full path on the file system to where your app's models folder is located.
 - `package`: The contents of `package.json`.
 - `params`: The parameters you sent to Roosevelt.

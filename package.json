@@ -1,7 +1,7 @@
 {
   "name": "roosevelt",
   "description": "🧸 MVC web framework for Node.js designed to make Express easier to use.",
-  "version": "0.34.12",
+  "version": "0.35.0",
   "author": "Roosevelt Framework Team <rooseveltframework@gmail.com>",
   "contributors": [
     {
@@ -40,6 +40,7 @@
     "config.js",
     "defaultErrorPages",
     "lib",
+    "logger.js",
     "roosevelt.js"
   ],
   "engines": {
@@ -74,15 +75,15 @@
     "esbuild": "0.28.2",
     "express": "5.3.0",
     "less": "4.9.1",
-    "node-forge": "1.5.0",
+    "node-forge": "1.6.0",
     "pug": "3.0.4",
     "rollup": "5.2.1",
     "sass": "2.3.0",
     "standard": "17.1.2",
     "stylus": "0.64.0",
     "supertest": "7.3.2",
-    "teddy": "2.3.7",
-    "webpack": "5.114.4"
+    "teddy": "3.0.0",
+    "webpack": "5.114.5"
   },
   "scripts": {
     "lint": "standard",

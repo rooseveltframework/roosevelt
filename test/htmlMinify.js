@@ -108,7 +108,7 @@ describe('HTML minification', () => {
     config.html.minifier.exceptionRoutes = '/minify'
     const expressApp = await start(config)
     assert.ok(!await isMinified(await request(expressApp).get('/minify').expect(200)))
-    assert.ok(!await isMinified(await request(expressApp).get('/minify?with=query').expect(200)), 'the query string should not stop a route matching')
+    assert.ok(!await isMinified(await request(expressApp).get('/minify?with=query').expect(200)), 'the query string should not stop a route from matching')
     assert.ok(await isMinified(await request(expressApp).get('/anotherRoute').expect(200)))
   })
 

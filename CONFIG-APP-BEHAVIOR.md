@@ -21,15 +21,16 @@ Default: *[Object]*
   - In the object:
     - `blockCrossSiteRequests` *[Boolean]*: Whether to ask the browser where each request came from and refuse any request that changes data unless the browser says it came from your own site. Default: `true`.
       - Requests that arrive without the browser saying where they came from are also refused. Anything that is not a browser, such as a mobile app or another server, does not send that information, so add those routes to `exemptions`.
-      - This cannot stop an untrusted request coming from another subdomain of your own site, because browsers report those the same way they report your own pages. Use CSRF tokens via `requireTokens` to add protection against untrusted subdomains.
+      - Another subdomain of your site counts as another site, since someone else could be running it, and so does another port on the same host. If you expect requests from one, such as a form at `https://www.example.com` that submits to `https://example.com`, add it to `trustedOrigins`.
       - Setting this param to `false` leaves your app protected only by whatever `requireTokens` is set to.
     - `requireTokens` *[Boolean or String]*: Whether requests that change data must carry a CSRF token. Default: `false`.
       - `false`: no token is needed, which is fine for most apps. Note that `req.csrfToken()` is not available when set to `false`, since there are no tokens to generate.
-      - `true`: always require a token. Set to `true` if anything untrusted is hosted on a subdomain you share, such as user uploaded content or a separate app someone else runs. That is the only way to stop an untrusted request coming from another subdomain of your own site, because browsers report those the same way they report your own pages. See the [coding apps](./CODING-APPS.md#example-post-route-with-csrf-tokens) section for examples.
-      - `"whenHeaderMissing"`: require a token only from browsers too old to report where a request came from, since they are otherwise refused. This does not stop an untrusted request coming from another subdomain of your own site either, because browsers that do report where a request came from are trusted without a token. A request the browser reports as coming from another site still needs a token, so cross-site requests stay protected even if `blockCrossSiteRequests` is set to `false`. `req.csrfToken()` is available on every request in this mode, so pages can hand out tokens to every browser. To let older browsers in without a token instead, add your own site to `trustedOrigins`.
-    - `trustedOrigins` *[Array of Strings]*: Other sites you expect requests from, such as a payment provider posting back to your app. Default: `[]`.
+      - `true`: always require a token, instead of asking the browser where the request came from. See the [coding apps](./CODING-APPS.md#example-post-route-with-csrf-tokens) section for examples.
+      - `"whenHeaderMissing"`: require a token only from browsers too old to report where a request came from, since they are otherwise refused. A request the browser reports as coming from another site still needs a token, so cross-site requests stay protected even if `blockCrossSiteRequests` is set to `false`. `req.csrfToken()` is available on every request in this mode, so pages can hand out tokens to every browser. To let older browsers in without a token instead, add your own site to `trustedOrigins`.
+    - `trustedOrigins` *[Array of Strings]*: Other sites you expect requests from, such as a payment provider posting back to your app, or another subdomain of your own site. Default: `[]`.
       - Example: `["https://accounts.someplace.somedomain"]`. Matched against the request's `Origin` header.
       - This only helps callers that send an `Origin` header, which means browsers. Use `exemptions` for anything else.
+      - If the other site is also a Roosevelt app, set `helmet: { referrerPolicy: { policy: 'strict-origin-when-cross-origin' } }` in that one, since helmet's default has browsers send `null` in the `Origin` header when a form is submitted.
       - Add your own site as well to let in browsers too old to report where a request came from, such as Safari before 16.4, since they do send an `Origin` header. There is an example of this below.
     - `exemptions` *[Array of Strings]*: Routes to skip all of these checks on. Supports wildcard matching. Use this for routes called by anything that is not a browser, such as a mobile app or another server.
       - Matched against the request's path without its query string, so `'/webhook'` also exempts `/webhook?signature=abc`.
@@ -81,24 +82,26 @@ Default if `expressSession` is set to `true`: *[Object]*
 }
 ```
 
-If you supply your own config, Roosevelt uses it as given, adding only what it leaves out: the auto-generated `secret` if you do not set one, and the session store described by `expressSessionStore` if you do not set `store`. A `secret` or `store` you set yourself is used instead of Roosevelt's.
-
-If you supply your own config, note what `cookie.sameSite` does before leaving it out: Setting it to `"strict"` tells the browser not to send the session cookie along with any request that came from another site. A forged request from another site therefore arrives with nobody logged in, which is one of the protections that stops another site from making requests as your logged in users. Roosevelt warns at startup if your config leaves it unset, since a hand written config can drop it without meaning to.
-
-It does not stop a request coming from another subdomain of your own site, because browsers count those as the same site. Only setting `csrfProtection.requireTokens` to `true` does that.
-
-One side effect of `"strict"` is that a user following a link to your app from somewhere else, such as an email or a chat message, arrives without their session on that first page load and appears logged out. Reloading the page or clicking any link within your app restores it, since those requests come from your own site.
-
-If that matters for your app, set `cookie.sameSite` to `"lax"` instead. The browser will then send the session cookie when a user navigates to your app from elsewhere, while still withholding it from a form or script on another site that tries to change data. Roosevelt does not fill in the rest of its defaults when you supply your own config, so list them too:
+If you supply your own config, anything you leave out keeps its default. For example, this keeps users logged in until they close their browser, and changes nothing else:
 
 ```javascript
 {
-  resave: false, // true would save the session to the store even when the request didn't modify it
-  saveUninitialized: false, // true would save new sessions that haven't been modified
   cookie: {
-    secure: 'auto', // only sent over https when the site is on https
-    sameSite: 'lax', // lax so that following a link from an email, a cross-site request, sees the session
-    maxAge: 347126472000 // set very far in the future (~11 years) to basically never expire
+    maxAge: null // null means until the browser is closed
+  }
+}
+```
+
+Setting `cookie.sameSite` to `"strict"` tells the browser not to send the session cookie along with any request that came from another site. A forged request from another site therefore arrives with nobody logged in, which is one of the protections that stops another site from making requests as your logged in users. It does not stop requests from another subdomain of your own site, because browsers send cookies along with those. `csrfProtection` does that.
+
+One side effect of `"strict"` is that a user following a link to your app from somewhere else, such as an email or a chat message, arrives without their session on that first page load and appears logged out. Reloading the page or clicking any link within your app restores it, since those requests come from your own site.
+
+If that matters for your app, set `cookie.sameSite` to `"lax"` instead. The browser will then send the session cookie when a user navigates to your app from elsewhere, while still withholding it from a form or script on another site that tries to change data:
+
+```javascript
+{
+  cookie: {
+    sameSite: 'lax' // lax so that following a link from an email, a cross-site request, sees the session
   }
 }
 ```
@@ -185,8 +188,8 @@ To disable multipart forms entirely, set `formidable` to `false`.
     - The `form-action` directive has been removed. This makes it possible to submit forms to other domains, and to redirect to another domain after a form is submitted, such as to pay or to sign in.
     - Setting `contentSecurityPolicy` yourself reverses the changes to `script-src` and `form-action`. The change to `upgrade-insecure-requests` applies to your policy as well, unless you set that directive in it: `[]` sends it with every page, and `null` sends it with none.
     - Set `contentSecurityPolicy` to `true` to use helmet's own default policy, with none of these changes.
-  - Helmet also sends a [`Strict-Transport-Security`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security) header, which tells browsers to only use HTTPS for your site and its subdomains for the next year. That is what you want on a live site, but it covers every port, so if you start your app in production mode on your own machine, browsers will also use HTTPS for everything else you run on `localhost`. The example below only sends it from the live site.
-    - If one of your subdomains does not have HTTPS, leave them out: `strictTransportSecurity: process.env.SITE_URL ? { includeSubDomains: false } : false`
+  - Helmet also sends a [`Strict-Transport-Security`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security) header, which tells browsers to only use HTTPS for your site and its subdomains for the next year. Roosevelt leaves it out on `localhost`, since it covers every port, so browsers would also use HTTPS for everything else you run on your own computer.
+    - If one of your subdomains does not have HTTPS, leave them out: `strictTransportSecurity: { includeSubDomains: false }`
   - Helmet is not used in development mode.
   - To disable helmet entirely, set the param to `false`.
 
@@ -205,39 +208,40 @@ Will be set to the following in apps generated with the app generator, other tha
 
 This is the policy Roosevelt uses by default, written out so that you can see and edit it.
 
-Example for a live site that only runs the inline scripts in its own layout: *[Object]*
+Example that only runs the inline scripts in your own templates: *[Object]*
 
 ```javascript
-const crypto = require('crypto')
-const fs = require('fs')
-const path = require('path')
-
-// the hash of each inline script in the layout
-const layout = fs.readFileSync(path.join(__dirname, 'mvc/views/layouts/main.html'), 'utf8')
-const inlineScripts = [...layout.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(([, script]) => {
-  const hash = crypto.createHash('sha256').update(script.trim()) // trimmed, as the html minifier does
-  return `'sha256-${hash.digest('base64')}'`
-})
+const { cspNonce } = require('roosevelt/config')
 
 module.exports = {
   helmet: {
     contentSecurityPolicy: {
       directives: {
-        'script-src': ["'self'", ...inlineScripts], // which scripts can run: only the site's own
+        'script-src': ["'self'", cspNonce], // which scripts can run: the app's own files, and inline ones that have the nonce
         'form-action': null // where forms can lead: anywhere, such as another site to pay or sign in
       }
-    },
-    // tells browsers to only use https. left out on localhost, where it would cover every other port too
-    strictTransportSecurity: Boolean(process.env.SITE_URL)
+    }
   }
 }
 ```
 
-Here `SITE_URL` is an environment variable you only set on the live server. The hashes are worked out each time the app starts, so you can edit the scripts freely. If another template has an inline script, read that template too. If you set `minify` to `false`, leave out `.trim()`.
+Then add the nonce to each inline script in your templates. Every template is given it as `cspNonce`, and controllers can get it from `res.locals.cspNonce`:
 
-Since helmet is not used in development mode, start your app in production mode to try your policy out. The browser's console lists any script it refuses to run.
+```html
+<script nonce="{cspNonce}">
+  document.documentElement.classList.add('js')
+</script>
+```
 
-A script with a template variable in it is different from page to page, so a hash cannot allow it. Put the value in an attribute instead, such as `<body data-username="{username}">`, and have your frontend JS read it from there. A script that does not exist until the app has been built, such as a bundle you write into the page yourself, can be allowed with a function that returns its hash, which is called for each response: `'script-src': ["'self'", () => hashOfMyBundle()]`.
+In Teddy 3, its `<inline>` tag can have one too, such as `<inline js="myScript" nonce="{cspNonce}"></inline>` for a script that is in the model.
+
+A [nonce](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP#nonces) is a code that Roosevelt makes up for each response. If someone manages to get a script of their own into one of your pages, it will not have the right code, so browsers will not run it.
+
+- Helmet is not used in development mode, so start your app in production mode to try your policy out. The browser's console lists any script it refuses to run.
+- Attributes that run code, such as `onclick`, cannot have a nonce, and helmet's default policy does not allow them. Use `addEventListener` in a script instead.
+- Pages made by the static page generator are the same for everyone, so they cannot have a nonce. Put their scripts in files instead.
+- A page with a nonce in it is different every time it is requested, so browsers download all of it each time, even if nothing else in it has changed.
+- Inline styles can be allowed the same way, by adding `cspNonce` to `style-src`.
 
 - `logging`: Parameters to pass to [roosevelt-logger](https://rooseveltframework.org/docs/roosevelt-logger). See [roosevelt-logger parameters documentation](https://rooseveltframework.org/docs/roosevelt-logger/latest/configuration.html) for configuration options.
 
@@ -297,7 +301,7 @@ Default: *[Object]*
     - Code that is not in your config file, such as a controller, can add URLs the same way with the `sitemap` Express variable.
   - `exclude` *[Array of Strings]*: Paths to leave out of the sitemap wherever they come from, which may use wildcards, such as `["/drafts/*"]`. The routes file already decides for your routes, so this is for static pages and for URLs from `urls` and `add()`. Default: `[]`.
   - `cacheSeconds` *[Number]*: How long to keep the sitemap before making it again. Call `app.get('sitemap').refresh()` to make it again sooner, such as after adding a page. Default: `null`, which is an hour in production mode and every request in development mode.
-  - `robotsTxt` *[Boolean or String]*: Serve a `robots.txt` that points to the sitemap. When `true`, it allows everything. When a path to a file, relative to your app's folder, such as `"mvc/views/robots.txt"`, it is that file, with the line pointing to the sitemap added unless the file has it already. It is read on every request, so edits to it show up straight away. An app with a `robots.txt` route or public file of its own keeps it, and can add the line pointing to the sitemap with `app.get('sitemap').robotsLine()`. Apps made with the app generator have such a route in `mvc/controllers/robots.txt.js`, so delete that file to have Roosevelt serve your `robots.txt` instead. Default: `true`.
+  - `robotsTxt` *[Boolean or String]*: Serve a `robots.txt` that points to the sitemap. When `true`, it allows everything. When a path to a file, relative to your app's folder, such as `"mvc/views/robots.txt"`, it is that file, with the line pointing to the sitemap added unless the file has it already. It is read on every request, so edits to it show up right away. An app with a `robots.txt` route or public file of its own keeps it, and can add the line pointing to the sitemap with `app.get('sitemap').robotsLine()`. Apps made with the app generator have such a route in `mvc/controllers/robots.txt.js`, so delete that file to have Roosevelt serve your `robots.txt` instead. Default: `true`.
   - `file` *[Boolean]*: Also write the sitemap, and the `robots.txt` above, into the public folder when the app builds, for a static site whose web server serves its files without Roosevelt. The `robots.txt` is written again on later builds, so edits to the file `robotsTxt` names reach it, unless it has been edited in the public folder since, or the app put one of its own there, which is left as it is. Default: `false`.
   - A sitemap only helps when the pages it lists agree with it: each should load without a redirect, not ask to be kept out of search results, and not name another page as its canonical URL.
     - A page's canonical URL is the one address search engines should list it at. The same page can often be reached at more than one address, such as with a query string or without one, over `http` or `https`, or with a trailing slash or without one, and search engines treat each address as a page of its own unless the page says which one it is. It says so with a `<link rel="canonical" href="https://example.com/page">` tag in its `<head>`, and search engines then list that address, and count links to the others as links to it. A sitemap that lists a different address than the one a page names as canonical is contradicting it, and search engines may ignore the sitemap's URL.
@@ -318,7 +322,7 @@ Example for a site with articles in a database: *[Object]*
 }
 ```
 
-Here `SITE_URL` is an environment variable you set on the live server, such as to `https://example.com`. Other params can use the address too, such as helmet's `strictTransportSecurity: ref(params => Boolean(params.sitemap.baseUrl))`. [`ref`](./CONFIGURATION.md#referring-to-other-params-in-your-params) is how one param refers to another.
+Here `SITE_URL` is an environment variable you set on the live server, such as to `https://example.com`. Other params can use the address too, such as `trustedOrigins: [ref(params => params.sitemap.baseUrl)]` in `csrfProtection`. [`ref`](./CONFIGURATION.md#referring-to-other-params-in-your-params) is how one param refers to another.
 
 The controller for the articles can then add them to the sitemap, and give each one its canonical URL:
 
@@ -356,6 +360,7 @@ The article's template puts that in its `<head>`:
   - Will be set to `"html: teddy"` in apps generated with the app generator.
   - Also by default when using the app generator, the [teddy](https://rooseveltframework.org/docs/teddy) module is marked as a dependency in `package.json`.
   - To use multiple templating systems, supply an array of engines to use in the same string format. Each engine you use must also be marked as a dependency in your app's `package.json`. Whichever engine you supply first with this parameter will be considered the default.
+  - Express gives templates all of your app's settings in a variable named `settings`. Roosevelt cuts it down to the ones view engines use, which are `views`, `view engine`, `view cache`, and `view options`, so that a page cannot show your app's configuration by mistake. To let every template use another one, add it to `app.locals`, such as `app.locals.version = app.get('appVersion')`.
 
 Example configuration using multiple templating systems: *[Object]*
 

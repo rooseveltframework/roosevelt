@@ -63,6 +63,13 @@ describe('body-parser', () => {
       .expect(200, { test1: 'stuff' })
   })
 
+  it('should give a request with no body an empty object, so that a route can look for fields in it', async () => {
+    await request(context.app).post('/bodyParser').type('form').expect(200, {})
+    await request(context.app).post('/bodyParser').type('json').expect(200, {})
+    await request(context.app).post('/bodyParser').expect(200, {})
+    await request(context.app).post('/bodyParser').type('text').send('not parsed').expect(200, {})
+  })
+
   it('should respond with 413 error when too many urlencoded fields are sent', async () => {
     await request(context.app)
       .post('/bodyParser')

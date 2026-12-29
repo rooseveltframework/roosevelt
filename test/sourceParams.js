@@ -95,11 +95,12 @@ describe('sourceParams', () => {
 
       // the sample config does not have these, so they have their defaults
       expected.https.caPath = null
+      expected.https.options = { cert: 'cert.pem', key: 'key.pem' }
       expected.logging.methods.error = true
 
       for (const name of ['staticsRoot', 'modelsPath', 'viewsPath', 'controllersPath', 'secretsPath', 'buildFolder', 'publicFolder']) expected[name] = path.join(dir, expected[name])
       for (const name of ['html', 'css', 'js']) expected[name].sourcePath = path.join(expected.staticsRoot, expected[name].sourcePath)
-      for (const name of ['html', 'css']) expected[name].output = path.join(expected.publicFolder, expected[name].output)
+      for (const name of ['html', 'css', 'js']) expected[name].output = path.join(expected.publicFolder, expected[name].output)
       for (const name of ['clientViews', 'clientControllers', 'clientModels']) expected[name].output = path.join(expected.buildFolder, expected[name].output)
 
       const checked = Object.keys(params).filter(name => name in sampleConfig && !['preprocessedViewsPath', 'preprocessedStaticsPath'].includes(name))

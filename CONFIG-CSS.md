@@ -81,25 +81,15 @@ Preprocessing is off by default, so an app that writes plain CSS and loads it wi
 
 ```javascript
 {
-  symlinks: [
-    {
-      source: ref(params => params.css.sourcePath),
-      dest: ref(params => path.join(params.publicFolder, 'css'))
-    }
-  ]
+  symlinks: ['css', 'images', 'fonts']
 }
 ```
 
-A file at `statics/css/main.css` is then served at `/css/main.css`. [`ref`](./CONFIGURATION.md#referring-to-other-params-in-your-params) is how one param refers to another. Use `copy` instead of `symlinks` if you would rather have real files, which also avoids needing permission to create symlinks on Windows:
+A file at `statics/css/main.css` is then served at `/css/main.css`. Your images and fonts are [linked by default](./CONFIG-STATIC-FILES.md), but only if you do not set `symlinks` yourself, so list them too if you have them. Use `copy` instead of `symlinks` if you would rather have real files:
 
 ```javascript
 {
-  copy: [
-    {
-      source: 'statics/css',
-      dest: 'public/css'
-    }
-  ]
+  copy: ['css']
 }
 ```
 
