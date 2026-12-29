@@ -2,7 +2,6 @@
 
 - Fixed pages that use `cspNonce` being downloaded again on every visit. A browser that already has the page now keeps using it unless something other than the nonce has changed.
 - Fixed the pages for requests that `csrfProtection` refuses, or whose body cannot be read, being sent without the security headers from `helmet`.
-- Updated dependencies.
 
 ## 0.35.0
 
