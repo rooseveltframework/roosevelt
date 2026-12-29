@@ -117,6 +117,36 @@ describe('routing', () => {
     }
   })
 
+  it('should only redirect to addresses on the site with redirectLocal, and to the home page instead of any other', async () => {
+    writeController('redirects.js', "router.post('/go', (req, res) => res.redirectLocal(...req.body))")
+    const go = async (args, host = 'example.com:8080') => {
+      const { status, headers } = await httpRequest(`${url}${app.expressApp.get('routePrefix')}/go`, { method: 'POST', headers: { host, 'Content-Type': 'application/json' }, body: JSON.stringify(args) })
+      return `${status} ${headers.location}`
+    }
+    await start()
+
+    assert.strictEqual(await go(['/a/B?c=/d#e']), '302 /a/B?c=/d#e')
+    assert.strictEqual(await go([303, '/a']), '303 /a')
+    for (const [address, destination] of Object.entries({
+      'a/b?c=d': '/a/b?c=d',
+      '': '/',
+      '/caf\u00e9': '/caf%C3%A9',
+      '/a\r\nSet-Cookie: b=c': '/aSet-Cookie:%20b=c',
+      'http://example.com:8080/a?b#c': '/a?b#c',
+      'https://example.com:8080': '/'
+    })) assert.strictEqual(await go([address]), `302 ${destination}`, address)
+
+    // browsers read a backslash as a slash, and skip tabs and line breaks
+    for (const address of ['https://example.org/a', 'https://example.com/a', '//example.org/a', '/\\example.org/a', '\\\\example.org/a', '\t//example.org/a', '/\n/example.org/a', './/example.org/a', '%2e//example.org/a', 'a/..//example.org/a', 'https://example.com:8080@example.org/a', 'javascript:alert(1)', 'mailto:a@example.org', '//', undefined, null, 5, ['/a'], { a: '/a' }]) assert.strictEqual(await go([address]), '302 /', address)
+    assert.strictEqual(await go([303, null]), '303 /')
+    assert.strictEqual(await go(['/a'], 'not a host'), '302 /')
+
+    await closeServers(app.expressApp)
+    await start({ routePrefix: 'shop' })
+    assert.strictEqual(await go(['//example.org/a']), '302 /shop/')
+    assert.strictEqual(await go(['/shop/a']), '302 /shop/a')
+  })
+
   it('should load controllers with a route that has more than one path, or a regular expression for a path', async () => {
     writeController('array.js', "router.route(['/x', '/y']).get((req, res) => res.send('array'))")
     writeController('pattern.js', "router.get(/^\\/post-[0-9]+$/, (req, res) => res.send('pattern'))")

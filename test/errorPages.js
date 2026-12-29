@@ -1,6 +1,7 @@
 const { describe, it, beforeEach, afterEach } = require('node:test')
 
 const assert = require('assert')
+const express = require('express')
 const http = require('http')
 const net = require('net')
 const path = require('path')
@@ -271,6 +272,19 @@ describe('error pages', () => {
       const res = await get('/nope')
       assert.strictEqual(res.status, 302)
       assert.strictEqual(res.headers.location, '/login')
+    })
+
+    it('should be used for the errors of another Express app that was added to the router', async () => {
+      const other = express()
+      other.get('/broken', () => { throw new Error('a private reason') })
+      await startAppWithTemplate(30488, {}, { mode: 'development', htmlValidator: { enable: false }, frontendReload: { enable: false }, onServerInit: app => app.get('router').use('/other', other) })
+
+      for (const [address, status] of [['/other/broken', 500], ['/other/nope', 404]]) {
+        const res = await get(address)
+        assert.strictEqual(res.status, status)
+        assert.ok(res.data.includes(`<h1>${status}</h1>`), res.data.slice(0, 400))
+        assert.ok(res.data.includes('Route list:'))
+      }
     })
   })
 

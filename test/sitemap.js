@@ -361,6 +361,7 @@ describe('sitemap', () => {
   it('tells search engines not to list a route at the other addresses express serves it at', async () => {
     writeRoutesFile({ '/': false, '/draft': false, '/Account/': false, '/admin/**': false, '/public': true, '/Mixed': true, '/mixed': false })
     await start({
+      canonicalUrls: false, // which redirects the others to one of them
       onBeforeControllers: app => {
         for (const route of ['/', '/draft', '/Account/', '/admin/users', '/public', '/mixed']) app.get('router').route(route).get((req, res) => res.send(route))
       }
