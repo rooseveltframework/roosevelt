@@ -1,4 +1,4 @@
-const { describe, it, beforeEach, after } = require('node:test')
+const { describe, it, beforeEach, afterEach, after } = require('node:test')
 
 const assert = require('assert')
 const fs = require('./util/fs')
@@ -7,13 +7,13 @@ const helmet = require('helmet')
 const { cspNonce } = require('../config')
 const request = require('supertest')
 const captureLogs = require('./util/captureLogs')
+const closeSessionStores = require('./util/closeSessionStores')
 const roosevelt = require('../roosevelt')
 
 describe('helmet', () => {
   const appDir = path.join(__dirname, 'app/helmet')
 
-  // makes an app and returns the headers of a page of it
-  async function headersWith (params, protocol = 'http', host = 'example.com') {
+  async function makeApp (params) {
     const app = roosevelt({
       appDir,
       mode: 'production',
@@ -28,7 +28,12 @@ describe('helmet', () => {
       ...params
     })
     await app.initServer()
-    return (await request(app.expressApp).get('/').set({ Host: host, 'X-Forwarded-Proto': protocol }).expect(200)).headers
+    return app.expressApp
+  }
+
+  // makes an app and returns the headers of a page of it
+  async function headersWith (params, protocol = 'http', host = 'example.com') {
+    return (await request(await makeApp(params)).get('/').set({ Host: host, 'X-Forwarded-Proto': protocol }).expect(200)).headers
   }
 
   // gets each directive of a content security policy with a list of its values
@@ -171,6 +176,91 @@ describe('helmet', () => {
       }
       assert.notStrictEqual(nonces[0], nonces[1])
     }
+  })
+
+  it('should have browsers keep using a page they already have when only its nonce would be different', async () => {
+    fs.outputFileSync(path.join(appDir, 'mvc/views/article.html'), '<script nonce="{cspNonce}">start()</script><p>{text}</p>')
+    let text = 'before'
+    let imageSite = 'https://a.example.com'
+    const app = await makeApp({
+      viewEngine: 'html: teddy',
+      helmet: { contentSecurityPolicy: { directives: { 'script-src': ["'self'", cspNonce], 'img-src': [() => imageSite] } } },
+      onServerInit: app => {
+        const router = app.get('router')
+        router.get('/', (req, res) => res.render('article', { text }))
+        router.get('/own-etag', (req, res) => res.set('ETag', '"version-1"').render('article', { text }))
+        router.get('/no-nonce', (req, res) => res.send('a page'))
+        router.get('/with-status', (req, res) => res.send(`<script nonce="${res.locals.cspNonce}">start()</script>`, 404)) // only express 4 uses the status
+      }
+    })
+    const get = (url, etag) => request(app).get(url).set(etag ? { 'If-None-Match': etag } : {})
+    const hasItsOwnNonce = ({ headers, text }) => assert.deepStrictEqual(directivesOf(headers)['script-src'], ["'self'", `'nonce-${text.match(/^<script nonce="?([\w-]{22})"?>start\(\)/)?.[1]}'`])
+
+    const first = await get('/').expect(200)
+    const { headers } = await get('/', first.headers.etag).expect(304)
+    assert.strictEqual(headers['content-security-policy'], undefined, 'the page the browser has only works with the policy it came with')
+    assert.strictEqual(headers['x-content-type-options'], 'nosniff', 'the other headers should still be sent')
+
+    // it is sent again when anything else in the page or its policy has changed
+    text = 'after'
+    const changed = await get('/', first.headers.etag).expect(200, /after/)
+    hasItsOwnNonce(changed)
+    imageSite = 'https://b.example.com'
+    hasItsOwnNonce(await get('/', changed.headers.etag).expect(200))
+
+    // the app can give a page an etag of its own
+    await get('/own-etag').expect(200).expect('ETag', '"version-1"')
+    assert.strictEqual((await get('/own-etag', '"version-1"').expect(304)).headers['content-security-policy'], undefined)
+
+    // a page without a nonce works with any policy, so it gets the current one
+    const { etag } = (await get('/no-nonce').expect(200)).headers
+    assert.ok('script-src' in directivesOf((await get('/no-nonce', etag).expect(304)).headers))
+
+    process.once('deprecation', () => {}) // keeps express 4 from printing that the status should not be there
+    hasItsOwnNonce(await get('/with-status', (await get('/with-status')).headers.etag))
+
+    app.disable('etag')
+    assert.strictEqual((await get('/', changed.headers.etag).expect(200)).headers.etag, undefined)
+  })
+
+  describe('in an app with sessions', () => {
+    const sessions = {
+      expressSession: { secret: 'a secret' },
+      expressSessionStore: { filename: path.join(appDir, 'sessions.sqlite') }
+    }
+    let app
+
+    afterEach(() => closeSessionStores(app))
+
+    it('should send its headers with a page that refuses a request too', async () => {
+      app = await makeApp({ ...sessions, csrfProtection: { requireTokens: 'whenHeaderMissing' } })
+      const refused = [
+        await request(app).post('/').set('Sec-Fetch-Site', 'cross-site').expect(403), // from another site
+        await request(app).post('/').expect(403), // has no token
+        await request(app).post('/').type('json').send('{').expect(400) // cannot be read
+      ]
+
+      for (const { headers, text } of refused) {
+        assert.ok(directivesOf(headers)['script-src'].includes("'self'"), text)
+        assert.strictEqual(headers['x-content-type-options'], 'nosniff', text)
+        assert.strictEqual(headers['x-powered-by'], undefined, text)
+      }
+    })
+
+    it('should let the functions in a policy use the session', async () => {
+      app = await makeApp({
+        ...sessions,
+        helmet: { contentSecurityPolicy: { directives: { 'img-src': [req => req.session.imageSite || "'self'"] } } },
+        onServerInit: app => app.get('router').get('/', (req, res) => {
+          req.session.imageSite = 'https://images.example.com'
+          res.send('a page')
+        })
+      })
+      const visitor = request.agent(app)
+
+      assert.deepStrictEqual(directivesOf((await visitor.get('/').expect(200)).headers)['img-src'], ["'self'"])
+      assert.deepStrictEqual(directivesOf((await visitor.get('/').expect(200)).headers)['img-src'], ['https://images.example.com'])
+    })
   })
 
   // helmet 9 refuses some values that helmet 8 accepted
