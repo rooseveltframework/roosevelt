@@ -1,3 +1,9 @@
+## 0.35.1
+
+- Fixed pages that use `cspNonce` being downloaded again on every visit. A browser that already has the page now keeps using it unless something other than the nonce has changed.
+- Fixed the pages for requests that `csrfProtection` refuses, or whose body cannot be read, being sent without the security headers from `helmet`.
+- Updated dependencies.
+
 ## 0.35.0
 
 - Breaking: Changed the `settings` variable that Express gives templates to only have the settings that view engines use: `views`, `view engine`, `view cache`, and `view options`. It used to have all of them, including your app's configuration and anything you gave to `app.set()`, such as a database connection, which a page could show by mistake. In Teddy, a visitor could make one do so by typing a tag into text that the page shows without the `|p` flag. If your templates use another setting, add it to `app.locals`, such as `app.locals.version = app.get('appVersion')`, or set `app.locals.settings = app.settings` to have them all again.

@@ -240,7 +240,8 @@ A [nonce](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP#nonces) i
 - Helmet is not used in development mode, so start your app in production mode to try your policy out. The browser's console lists any script it refuses to run.
 - Attributes that run code, such as `onclick`, cannot have a nonce, and helmet's default policy does not allow them. Use `addEventListener` in a script instead.
 - Pages made by the static page generator are the same for everyone, so they cannot have a nonce. Put their scripts in files instead.
-- A page with a nonce in it is different every time it is requested, so browsers download all of it each time, even if nothing else in it has changed.
+- Browsers can still reuse a page they already have. Roosevelt leaves the nonce out when it checks whether the page has changed.
+- Do not let a proxy or a CDN keep copies of pages that have a nonce. Every visitor would get the same one, so someone could look it up and use it in a script of their own.
 - Inline styles can be allowed the same way, by adding `cspNonce` to `style-src`.
 
 - `logging`: Parameters to pass to [roosevelt-logger](https://rooseveltframework.org/docs/roosevelt-logger). See [roosevelt-logger parameters documentation](https://rooseveltframework.org/docs/roosevelt-logger/latest/configuration.html) for configuration options.
