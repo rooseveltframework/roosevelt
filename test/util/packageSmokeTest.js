@@ -46,7 +46,7 @@ try {
   check('the tarball ships lib', contents.some(entry => entry.startsWith('package/lib/')))
   check('the tarball ships lib/tools', contents.some(entry => entry.startsWith('package/lib/tools/')))
   check('the tarball ships defaultErrorPages', contents.some(entry => entry.startsWith('package/defaultErrorPages/')))
-  for (const file of ['config.js', 'logger.js']) check(`the tarball ships ${file}`, contents.includes(`package/${file}`))
+  for (const file of ['config.js', 'helperEnvironment.js', 'logger.js']) check(`the tarball ships ${file}`, contents.includes(`package/${file}`))
   check('the tarball does not ship node_modules', !contents.some(entry => entry.startsWith('package/node_modules/')))
   check('the tarball does not ship the test suite', !contents.some(entry => entry.startsWith('package/test/')))
 

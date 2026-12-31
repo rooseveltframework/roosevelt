@@ -149,17 +149,23 @@ describe('watching statics', () => {
     context.app = app.expressApp
     await app.startServer()
 
-    const socket = new globalThis.WebSocket('ws://localhost:30150')
-    let closed = false
-    socket.addEventListener('close', () => { closed = true })
-    await once(socket, 'open')
-    assert.ok(await eventually(() => context.app.get('reloadSockets').size === 1))
+    try {
+      // the client connects its websocket at the route its script was served from, so the connection goes there too
+      const socket = new globalThis.WebSocket('ws://localhost:30150/express-browser-reload.js')
+      let closed = false
+      socket.addEventListener('close', () => { closed = true })
+      // bounded, so a server that never answers fails this test instead of hanging and holding the port from the next one
+      const opened = await Promise.race([once(socket, 'open'), wait(5000, 'none')])
+      if (opened === 'none') throw new Error('the reload websocket never opened')
+      assert.ok(await eventually(() => context.app.get('reloadSockets').size === 1))
 
-    const reloaded = await editUntil(page, '<p>after</p>', () => closed)
-    const remaining = context.app.get('reloadSockets').size
-    await app.stopServer({ persistProcess: true })
-    assert.ok(reloaded, 'expected the reload connection to be closed once the rebuild finished')
-    assert.strictEqual(remaining, 0)
+      const reloaded = await editUntil(page, '<p>after</p>', () => closed)
+      const remaining = context.app.get('reloadSockets').size
+      assert.ok(reloaded, 'expected the reload connection to be closed once the rebuild finished')
+      assert.strictEqual(remaining, 0)
+    } finally {
+      await app.stopServer({ persistProcess: true })
+    }
   })
 
   it('should close its watchers when the app shuts down', async () => {
