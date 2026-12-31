@@ -38,6 +38,7 @@ describe('helper programs', () => {
     await app?.stopServer({ persistProcess: true })
     app = undefined
     delete process.env.A_SECRET
+    delete process.env.MY_HELPER_SETTING
     delete process.env.ROOSEVELT_LOGGER_ENABLE_PREFIX
   })
 
@@ -99,6 +100,18 @@ describe('helper programs', () => {
     assert.strictEqual(env.NODE_ENV, undefined)
     assert.ok(!Object.keys(env).some(name => name.startsWith('NODE_CHANNEL')), 'the program should not know about the process that runs it')
     assert.match(captureLogs.peek(), /starting Helper ➡️ {2}http:\/\/localhost:8025/)
+  })
+
+  it('should give a program the app\'s environment variables that begin with the prefixes it lists, along with the general ones', async () => {
+    const file = path.join(appDir, 'first')
+    process.env.MY_HELPER_SETTING = 'a setting of its own'
+    process.env.A_SECRET = 'the database password'
+    await startApp([{ ...program(file), envPrefixes: ['MY_HELPER_'] }])
+
+    const { env } = await started(file)
+    assert.strictEqual(env.MY_HELPER_SETTING, 'a setting of its own')
+    assert.ok(env.PATH || env.Path)
+    assert.strictEqual(env.A_SECRET, undefined)
   })
 
   it('should wait for the program to stop when the app is stopped, after the app\'s own onAppExit event', async () => {

@@ -1,3 +1,10 @@
+## 0.35.3
+
+- Breaking in development mode only: Raised the minimum Node.js version to 22.22.0 or 24.9.0, which `frontendReload` now needs.
+- Added `envPrefixes` to `helperPrograms`, which lists the beginnings of your app's other environment variables to give each program along with the general ones, such as `["MP_"]`. Also added `require('roosevelt/helperEnvironment')`, which gives your own code the same environment for the programs you run as services of your own instead, taking the same prefixes and the environment to filter.
+- Fixed pages not reloading when the static files are rebuilt in development.
+- Updated dependencies.
+
 ## 0.35.2
 
 - Breaking: Changed pages to have one address each. Express ignores capitals and a slash on the end of an address, so a route for `/about` also answered `/About` and `/about/`, which search engines treat as pages of their own. Those two now redirect to `/about`, the way the route is written. The new `canonicalUrls` param can turn this off, or do the same with the parts of an address that a route's parameters match. To migrate:

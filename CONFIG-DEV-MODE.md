@@ -52,6 +52,8 @@ Default: *[Object]*
   - `cwd` *[String]*: The folder to run it in, relative to your app directory. Default: your app directory.
   - `env` *[Object]*: Environment variables to give it. Default: `{}`.
     - Other than these, it only gets the ones that any program may need, such as `PATH` and `HOME`, because the rest of your app's can have secrets in them. To give it all of them, set `env` to `process.env`.
+  - `envPrefixes` *[Array of Strings]*: The beginnings of your app's other environment variables to give it along with the general ones, such as `["MP_"]`, the settings Mailpit reads. Default: `[]`.
+    - `require('roosevelt/helperEnvironment')` gives your own code this same environment, for a program you run as a service of its own instead of listing it here, as on a live server. It takes the prefixes, and the environment to filter, which defaults to your app's.
   - `name` *[String]*: What to call it in the logs. Default: its `command`.
   - `emoji` *[String]*: What to put in front of its lines in the logs, to tell them apart from other programs'. Default: `"🧰"`.
   - `url` *[String]*: An address to print when it starts, if it has a page you can open.

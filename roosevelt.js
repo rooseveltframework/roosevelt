@@ -201,14 +201,19 @@ module.exports = (options = {}, schema) => {
     // add the browser reload script, the first time the app is started
     if (app.get('env') === 'development' && params.frontendReload.enable && !app.get('reloadSockets')) {
       const reloadSockets = new Set()
-      app.set('reloadSockets', reloadSockets) // closing these reloads the page
+      app.set('reloadSockets', reloadSockets) // the browser connections a rebuild reloads
+      const reloads = []
       for (const { server } of servers) {
-        require('express-browser-reload')(router, server, params.frontendReload.expressBrowserReloadParams)
+        reloads.push(require('express-browser-reload')(router, server, params.frontendReload.expressBrowserReloadParams))
         server.on('upgrade', (req, socket) => {
           reloadSockets.add(socket)
           socket.on('close', () => reloadSockets.delete(socket))
         })
       }
+      // rebuilds call this, which closes those connections and gives the pages that reconnect a new identity, which is what makes them reload
+      app.set('reload', () => {
+        for (const { reload } of reloads) reload()
+      })
     }
 
     stopHelperPrograms = require('./lib/helperPrograms')(app)

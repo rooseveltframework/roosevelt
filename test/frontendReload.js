@@ -147,10 +147,13 @@ describe('frontend reload', () => {
     await app.startServer()
     try {
       const socket = net.connect(30109, '127.0.0.1')
-      socket.write('GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
+      // the client connects its websocket at the route its script was served from, so the handshake goes there too
+      socket.write('GET /express-browser-reload.js HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
       let answer = ''
       socket.on('data', chunk => { answer += chunk })
-      await once(socket, 'data')
+      // bounded, so a server that never answers fails this test instead of hanging and holding the port from the next one
+      const first = await Promise.race([once(socket, 'data'), setTimeout(5000, 'none')])
+      if (first === 'none') throw new Error('the reload websocket never answered')
       await setTimeout(100) // for a second answer to arrive in
       socket.destroy()
 
