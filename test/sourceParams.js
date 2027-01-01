@@ -423,7 +423,7 @@ describe('sourceParams', () => {
       const exceptionsOf = options => paramsOf(options).htmlValidator.exceptions
 
       it('should be called header', () => {
-        assert.deepStrictEqual(exceptionsOf(), { header: 'Partial', modelValue: '_disableValidator' })
+        assert.deepStrictEqual(exceptionsOf(), { routes: [], header: 'Partial', modelValue: '_disableValidator' })
       })
 
       it('should still honor the old requestHeader name', () => {

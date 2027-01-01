@@ -2,6 +2,7 @@ const { describe, it } = require('node:test')
 
 const assert = require('assert')
 const express = require('express')
+const session = require('express-session')
 const request = require('supertest')
 const captureResponseBody = require('../lib/tools/captureResponseBody')
 
@@ -12,7 +13,10 @@ describe('capturing a response body', () => {
     if (options.compress) app.use(require('compression')({ threshold: 0 }))
     app.use(captureResponseBody((req, res) => {
       if (!res.getHeader('Content-Type')?.includes('text/html')) return
-      return body => body.replace('</body>', 'INJECTED</body>')
+      return body => {
+        const end = body.lastIndexOf('</body>')
+        return Buffer.concat([body.subarray(0, end), Buffer.from('INJECTED'), body.subarray(end)])
+      }
     }))
     options.routes(app)
     return app
@@ -110,5 +114,76 @@ describe('capturing a response body', () => {
 
     assert.strictEqual(res.statusCode, 200)
     assert.strictEqual(Number(res.headers['content-length']), Buffer.byteLength(page))
+  })
+
+  it('should send a response once when a route ends it twice', async () => {
+    const app = appThatRewrites({
+      routes: app => app.get('/', (req, res) => {
+        res.type('html').send('<html><body>hi</body></html>')
+        res.end()
+      })
+    })
+
+    const res = await request(app).get('/')
+
+    assert.match(res.text, /hiINJECTED<\/body>/)
+  })
+
+  it('should work with middleware added after it that wraps the response, such as express-session', async () => {
+    const app = appThatRewrites({
+      routes: app => {
+        app.use(session({ secret: 'secret', resave: false, saveUninitialized: false }))
+        app.get('/:type', (req, res) => {
+          req.session.visits = (req.session.visits || 0) + 1
+          res.type(req.params.type)
+          res.write('<html><body>')
+          res.end(`visit ${req.session.visits}</body></html>`)
+        })
+      }
+    })
+
+    for (const [type, secondVisit] of [['html', '<html><body>visit 2INJECTED</body></html>'], ['text', '<html><body>visit 2</body></html>']]) {
+      const agent = request.agent(app) // keeps the cookie of the session
+      await agent.get(`/${type}`)
+      const res = await agent.get(`/${type}`)
+
+      assert.strictEqual(res.text, secondVisit)
+    }
+  })
+
+  it('should keep every header in a list that repeats one', async () => {
+    const app = appThatRewrites({
+      routes: app => app.get('/', (req, res) => {
+        res.writeHead(200, ['Content-Type', 'text/html', 'Set-Cookie', 'a=1', 'Set-Cookie', 'b=2'])
+        res.end('<html><body>hi</body></html>')
+      })
+    })
+
+    const res = await request(app).get('/')
+
+    assert.deepStrictEqual(res.headers['set-cookie'], ['a=1', 'b=2'])
+    assert.match(res.text, /hiINJECTED<\/body>/)
+  })
+
+  it('should not add a Content-Length to a response with a Transfer-Encoding', async () => {
+    const app = appThatRewrites({
+      routes: app => app.get('/', (req, res) => {
+        res.type('html').set('Transfer-Encoding', 'chunked')
+        res.end('<html><body>hi</body></html>')
+      })
+    })
+
+    const res = await request(app).get('/')
+
+    assert.strictEqual(res.headers['content-length'], undefined)
+    assert.match(res.text, /hiINJECTED<\/body>/)
+  })
+
+  it('should keep the bytes of a body that is not UTF-8', async () => {
+    const app = appThatRewrites({ routes: app => app.get('/', (req, res) => res.type('text/html; charset=latin1').send(Buffer.from('<html><body>olé</body></html>', 'latin1'))) })
+
+    const res = await request(app).get('/').responseType('blob') // makes res.body a buffer
+
+    assert.strictEqual(res.body.toString('latin1'), '<html><body>oléINJECTED</body></html>')
   })
 })

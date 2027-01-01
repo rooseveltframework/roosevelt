@@ -123,6 +123,10 @@ describe('trusting a proxy', () => {
         assert.strictEqual(params({ mode: 'production' }).trustProxy, 'loopback')
         process.env.TRUST_PROXY = '2'
         assert.strictEqual(params({ mode: 'production' }).trustProxy, 2)
+        process.env.TRUST_PROXY = 'true'
+        assert.strictEqual(params({ mode: 'production' }).trustProxy, true)
+        process.env.TRUST_PROXY = 'false'
+        assert.strictEqual(params({ mode: 'production-proxy' }).trustProxy, false)
       } finally {
         if (was === undefined) delete process.env.TRUST_PROXY
         else process.env.TRUST_PROXY = was

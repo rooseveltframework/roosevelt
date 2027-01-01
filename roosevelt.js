@@ -172,8 +172,8 @@ module.exports = (options = {}, schema) => {
       app.set('sitemap', require('./lib/sitemap')(app))
       app.set('buildCache', require('./lib/tools/buildCache')(app))
       require('./lib/htmlMinifier')(app)
+      require('./lib/injectReload')(app) // responses go through the validator first this way, so its error page gets the script too
       if (app.get('env') === 'development' && params.htmlValidator.enable) require('express-html-validator')(app, params.htmlValidator)
-      require('./lib/injectReload')(app)
 
       // fire user-defined onBeforeControllers event
       if (typeof params.onBeforeControllers === 'function') await params.onBeforeControllers(app)
@@ -199,19 +199,10 @@ module.exports = (options = {}, schema) => {
     app.get('expressSessionStore')?.reopen?.() // stopServer closes it
 
     // add the browser reload script, the first time the app is started
-    if (app.get('env') === 'development' && params.frontendReload.enable && !app.get('reloadSockets')) {
-      const reloadSockets = new Set()
-      app.set('reloadSockets', reloadSockets) // the browser connections a rebuild reloads
-      const reloads = []
-      for (const { server } of servers) {
-        reloads.push(require('express-browser-reload')(router, server, params.frontendReload.expressBrowserReloadParams))
-        server.on('upgrade', (req, socket) => {
-          reloadSockets.add(socket)
-          socket.on('close', () => reloadSockets.delete(socket))
-        })
-      }
-      // rebuilds call this, which closes those connections and gives the pages that reconnect a new identity, which is what makes them reload
-      app.set('reload', () => {
+    if (app.get('env') === 'development' && params.frontendReload.enable && !app.get('roosevelt:reload')) {
+      const reloads = servers.map(({ server }) => require('express-browser-reload')(router, server, params.frontendReload.expressBrowserReloadParams))
+      // rebuilds call this, which closes the connections of the pages that are open and gives the ones that reconnect a new identity, which is what makes them reload
+      app.set('roosevelt:reload', () => {
         for (const { reload } of reloads) reload()
       })
     }

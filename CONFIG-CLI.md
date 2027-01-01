@@ -16,6 +16,7 @@ The following is a list of [environment variables](https://en.wikipedia.org/wiki
 - `DISABLE_HTTPS`: When set to `true`, the HTTPS server will be disabled regardless of what is set in the `rooseveltConfig`.
 - `SWAP_HTTPS_TO_HTTP`: When set to `true`, the server will switch from using HTTPS to HTTP if `rooseveltConfig` is currently configured to use HTTPS.
 - `MAKE_BUILD_ARTIFACTS`: Lets you set Roosevelt's `makeBuildArtifacts` param via environment variable.
+- `TRUST_PROXY`: Lets you set Roosevelt's `trustProxy` param via environment variable, such as to `2`, `true`, `false`, or `loopback`.
 - `QUIETER_STARTUP`: Set to `true` or `false` to set Roosevelt's `logging.quieterStartup` param via environment variable. The `--quieter-startup` and `-q` command line flags take precedence over it.
 
 You can keep these, and any that your own code uses, in a file named `.env` in your app's folder. Roosevelt loads it before it reads your config, so your config can use them as well:

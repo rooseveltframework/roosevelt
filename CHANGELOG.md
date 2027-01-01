@@ -1,3 +1,16 @@
+## 0.36.1
+
+- Added `htmlValidator.exceptions.routes` param, which lists routes to exclude from HTML validation.
+- Fixed apps not starting when the `TRUST_PROXY` environment variable is `true` or `false`.
+- Fixed crashes in development mode when a response is ended twice or an error is thrown after it is sent.
+- Fixed crashes, lost sessions, and corrupted responses in development mode when an app adds middleware that wraps the response, such as `compression` or `express-session`.
+- Fixed incorrect `Content-Length` headers in development mode on HTML responses with a `Transfer-Encoding` or `Trailer` header.
+- Fixed repeated headers, such as `Set-Cookie`, being dropped in development mode when `res.writeHead` is called with an array of headers.
+- Fixed HTML that is not UTF-8 being corrupted in development mode.
+- Fixed requests to upgrade the connection, such as those from `curl --http2`, never getting a response in development mode, and crashing the app if the connection is reset.
+- Fixed the HTML validator's error page not reloading in development mode once the page is fixed.
+- Updated dependencies.
+
 ## 0.36.0
 
 - Breaking: Changed the default `Content-Security-Policy` to allow inline scripts only when they carry the response's nonce (`cspNonce`), instead of `'unsafe-inline'`. To migrate, add `nonce="{cspNonce}"` to each inline script in your templates, as the app generator's layouts now do for the script that lets check-if-css-is-disabled listen for CSS files that fail to load. Apps that set `contentSecurityPolicy` themselves are unaffected.
