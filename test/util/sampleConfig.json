@@ -37,6 +37,7 @@
   "htmlValidator": {
     "enable": false,
     "exceptions": {
+      "routes": "value",
       "requestHeader": "value",
       "modelValue": "value"
     },

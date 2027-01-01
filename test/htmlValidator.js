@@ -52,7 +52,10 @@ describe('HTML validator', () => {
         }
       },
       htmlValidator: {
-        enable: true
+        enable: true,
+        exceptions: {
+          routes: ['/exempt']
+        }
       },
       frontendReload: {
         enable: false
@@ -66,6 +69,10 @@ describe('HTML validator', () => {
 
         router.get('/valid', (req, res) => {
           res.send(validHTML)
+        })
+
+        router.get('/exempt', (req, res) => {
+          res.send(invalidHTML)
         })
       },
       onServerStart: app => {
@@ -95,5 +102,13 @@ describe('HTML validator', () => {
       .expect(200)
 
     assert(!res.text.includes('HTML did not pass validator'))
+  })
+
+  it('should not validate the routes in exceptions.routes', async () => {
+    const res = await request(context.app)
+      .get('/exempt')
+      .expect(200)
+
+    assert.strictEqual(res.text, invalidHTML)
   })
 })

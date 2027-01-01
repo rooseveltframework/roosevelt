@@ -89,6 +89,7 @@ Example: *[Array of Objects]*
 - `htmlValidator` *[Object]*: Parameters to send to [express-html-validator](https://rooseveltframework.org/docs/express-html-validator).
   - `enable` *[Boolean]*: Enables or disables the built-in HTML validator.
   - `exceptions` *[Object]*: A set of params that can be used to prevent validation in certain scenarios.
+    - `routes` *[Array of Strings]*: List of routes to exclude from validation. Each one is matched against the route the way it is written in your app, e.g. `/users/:id`, including the `routePrefix` if there is one, and can use wildcards: `/admin/*` excludes the routes directly under `/admin`, and `/admin/**` excludes all the routes under it. Static pages are files rather than routes, so they cannot be excluded this way.
     - `header` *[String]*: A custom header that when set will disable the validator on a per request basis.
     - `modelValue` *[String]*: An entry in your data model passed along with a `res.render` that when set will disable validation on the rendered HTML.
   - `validatorConfig` *[Object]*: [html-validate configuration](https://html-validate.org/usage/#configuration) that determines what errors the validator looks for.
@@ -110,6 +111,7 @@ Default: *[Object]*
 {
   enable: true,
   exceptions: {
+    routes: [],
     header: 'Partial',
     modelValue: '_disableValidator'
   },

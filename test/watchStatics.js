@@ -2,11 +2,12 @@ const { describe, it, after, afterEach, beforeEach } = require('node:test')
 
 const assert = require('assert')
 const path = require('path')
-const { once } = require('events')
 const { setTimeout: wait } = require('timers/promises')
 const fs = require('./util/fs')
 const roosevelt = require('../roosevelt')
-const { editUntil, eventually, stopWatching } = require('./util/watching')
+const { generateCert } = require('./util/generateTestCerts')
+const { connect, openPage } = require('./util/liveReload')
+const { editUntil, stopWatching } = require('./util/watching')
 
 describe('watching statics', () => {
   const appDir = path.join(__dirname, 'app/watchStatics')
@@ -144,29 +145,48 @@ describe('watching statics', () => {
     assert.ok(recovered, 'expected a later save to rebuild after a failed one')
   })
 
-  it('should close the browser reload connections after a rebuild, which is what makes the page reload', async () => {
-    const app = roosevelt({ ...appConfig, mode: 'development', frontendReload: { enable: true }, http: { enable: true, port: 30150 } })
+  it('should close the browser reload connections of every server after a rebuild, which makes the pages connect again', async () => {
+    const app = roosevelt({
+      ...appConfig,
+      mode: 'development',
+      frontendReload: { enable: true },
+      http: { enable: true, port: 30150 },
+      https: { enable: true, port: 30151, options: await generateCert('localhost') }
+    })
     context.app = app.expressApp
     await app.startServer()
 
     try {
-      // the client connects its websocket at the route its script was served from, so the connection goes there too
-      const socket = new globalThis.WebSocket('ws://localhost:30150/express-browser-reload.js')
-      let closed = false
-      socket.addEventListener('close', () => { closed = true })
-      // bounded, so a server that never answers fails this test instead of hanging and holding the port from the next one
-      const opened = await Promise.race([once(socket, 'open'), wait(5000, 'none')])
-      if (opened === 'none') throw new Error('the reload websocket never opened')
-      assert.ok(await eventually(() => context.app.get('reloadSockets').size === 1))
-
-      const reloaded = await editUntil(page, '<p>after</p>', () => closed)
-      const remaining = context.app.get('reloadSockets').size
-      assert.ok(reloaded, 'expected the reload connection to be closed once the rebuild finished')
-      assert.strictEqual(remaining, 0)
+      const closed = []
+      for (const origin of ['http://localhost:30150', 'https://localhost:30151']) {
+        const { socket, answer } = await connect(origin)
+        assert.match(answer, /101 Switching Protocols/)
+        socket.on('close', () => closed.push(origin))
+      }
+      assert.ok(await editUntil(page, '<p>after</p>', () => closed.length === 2), `expected both connections to be closed once the rebuild finished, got ${JSON.stringify(closed)}`)
     } finally {
       await app.stopServer({ persistProcess: true })
     }
   })
+
+  for (const routePrefix of ['', '/prefix']) {
+    it(`should reload the page when a static file is edited${routePrefix && ' in an app with a routePrefix'}`, async () => {
+      fs.outputFileSync(page, '<body><p>before</p></body>') // the reload script goes at the end of the body
+      const app = roosevelt({ ...appConfig, routePrefix, mode: 'development', frontendReload: { enable: true }, http: { enable: true, port: 30150 } })
+      context.app = app.expressApp
+      await app.startServer()
+
+      let openedPage
+      try {
+        openedPage = await openPage(`http://localhost:30150${routePrefix}/`)
+        assert.ok(openedPage.html.includes('before'))
+        assert.ok(await editUntil(page, '<body><p>after</p></body>', () => openedPage.html.includes('after')), `expected the page to reload and show the edit, but it reloaded ${openedPage.reloads} times and shows: ${openedPage.html}`)
+      } finally {
+        openedPage?.close()
+        await app.stopServer({ persistProcess: true })
+      }
+    })
+  }
 
   it('should close its watchers when the app shuts down', async () => {
     const app = roosevelt({ ...appConfig, mode: 'development', http: { enable: true, port: 30150 } })

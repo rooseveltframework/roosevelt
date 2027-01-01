@@ -1,16 +1,19 @@
 const { describe, it, after } = require('node:test')
 
-const net = require('net')
 const path = require('path')
 const assert = require('assert')
 const { once } = require('events')
 const { setTimeout } = require('timers/promises')
+const { gzipSync } = require('zlib')
 const fs = require('./util/fs')
 const request = require('supertest')
 const roosevelt = require('../roosevelt')
+const { connect, openPage } = require('./util/liveReload')
+const { eventually } = require('./util/watching')
 
 describe('frontend reload', () => {
   const appDir = path.join(__dirname, 'app/frontendReload')
+  const origin = 'http://localhost:30109'
   const reloadScript = '<script src="/express-browser-reload.js"></script>'
   const config = {
     appDir,
@@ -49,7 +52,7 @@ describe('frontend reload', () => {
     })
     await app.startServer()
     try {
-      await test(app.expressApp)
+      await test(app.expressApp, app)
     } finally {
       await app.stopServer({ persistProcess: true })
     }
@@ -70,6 +73,42 @@ describe('frontend reload', () => {
     await withRoosevelt(config, async app => {
       const res = await request(app).get('/included')
       assert.strictEqual(res.status, 200)
+      assert.ok(res.text.includes(reloadScript))
+    })
+  })
+
+  it('should keep the bytes of pages that are not UTF-8', async () => {
+    await withRoosevelt({
+      ...config,
+      onServerInit: app => app.get('router').get('/latin1', (req, res) => res.type('text/html; charset=latin1').send(Buffer.from('<html><body>olé</body></html>', 'latin1')))
+    }, async app => {
+      const res = await request(app).get('/latin1').responseType('blob') // makes res.body a buffer
+      const html = res.body.toString('latin1')
+      assert.ok(html.startsWith(`<html><body>olé${reloadScript}`), html)
+      assert.ok(html.endsWith('</body></html>'), html)
+    })
+  })
+
+  it('should leave pages that a route has compressed alone', async () => {
+    const html = '<html><body>hi</body></html>'
+    await withRoosevelt({
+      ...config,
+      onServerInit: app => app.get('router').get('/compressed', (req, res) => res.type('html').set('Content-Encoding', 'gzip').send(gzipSync(html, { level: 0 }))) // level 0 leaves the </body> readable in the compressed page
+    }, async app => {
+      const res = await request(app).get('/compressed')
+      assert.strictEqual(res.text, html)
+    })
+  })
+
+  it('should add the script to the error page of the HTML validator, so that it reloads once the page is fixed', async () => {
+    await withRoosevelt({
+      ...config,
+      htmlValidator: { enable: true },
+      onServerInit: app => app.get('router').get('/invalid', (req, res) => res.send('<html><body><p>hi</body></html>'))
+    }, async app => {
+      const res = await request(app).get('/invalid')
+      assert.strictEqual(res.status, 500)
+      assert.ok(res.text.includes('HTML did not pass validator'))
       assert.ok(res.text.includes(reloadScript))
     })
   })
@@ -146,14 +185,8 @@ describe('frontend reload', () => {
     await app.stopServer({ persistProcess: true })
     await app.startServer()
     try {
-      const socket = net.connect(30109, '127.0.0.1')
-      // the client connects its websocket at the route its script was served from, so the handshake goes there too
-      socket.write('GET /express-browser-reload.js HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
-      let answer = ''
+      let { socket, answer } = await connect(origin)
       socket.on('data', chunk => { answer += chunk })
-      // bounded, so a server that never answers fails this test instead of hanging and holding the port from the next one
-      const first = await Promise.race([once(socket, 'data'), setTimeout(5000, 'none')])
-      if (first === 'none') throw new Error('the reload websocket never answered')
       await setTimeout(100) // for a second answer to arrive in
       socket.destroy()
 
@@ -162,6 +195,49 @@ describe('frontend reload', () => {
     } finally {
       await app.stopServer({ persistProcess: true })
     }
+  })
+
+  it('should reload the page when the app is stopped and started again', async () => {
+    await withRoosevelt(config, async (expressApp, app) => {
+      const page = await openPage(`${origin}/included`)
+      try {
+        await app.stopServer({ persistProcess: true })
+        await app.startServer()
+        assert.ok(await eventually(() => page.reloads === 1), `expected the page to reload once, but it did ${page.reloads} times`)
+      } finally {
+        page.close()
+      }
+    })
+  })
+
+  it('should keep running when a browser resets its reload connection, such as when a tab crashes', async () => {
+    let crash
+    const onCrash = err => { crash = err }
+    process.on('uncaughtException', onCrash) // the test runner stops these from ending the process, and cannot tell which test one came from
+    try {
+      await withRoosevelt(config, async app => {
+        const accepted = once(app.get('httpServer'), 'connection')
+        const { socket } = await connect(origin)
+        const [connection] = await accepted
+        const closed = new Promise(resolve => connection.on('close', resolve)) // events.once would handle the connection's error itself
+        socket.resetAndDestroy()
+        await closed
+
+        assert.ifError(crash)
+        const res = await request(origin).get('/included')
+        assert.strictEqual(res.status, 200)
+      })
+    } finally {
+      process.off('uncaughtException', onCrash)
+    }
+  })
+
+  it('should respond normally to a request to upgrade to something other than a websocket, such as one from curl --http2', async () => {
+    await withRoosevelt(config, async () => {
+      const res = await request(origin).get('/included').set({ Connection: 'Upgrade, HTTP2-Settings', Upgrade: 'h2c', 'HTTP2-Settings': 'AAMAAABkAAQAoAAAAAIAAAAA' }).timeout(5000)
+      assert.strictEqual(res.status, 200)
+      assert.ok(res.text.includes(reloadScript))
+    })
   })
 
   it('should not start reload when disabled', async () => {
