@@ -5,6 +5,10 @@ const { beforeEach, afterEach, after } = require('node:test')
 const { stripVTControlCharacters } = require('util')
 const captureLogs = require('./captureLogs')
 
+// tests assert against the logs they capture as plain text, so runs are colorless whatever the shell running them exports: FORCE_COLOR makes the logger colorize even piped output, and Node warns about it when NO_COLOR is set too
+delete process.env.FORCE_COLOR
+process.env.NO_COLOR = '1'
+
 const realWrite = process.stderr.write.bind(process.stderr)
 const violations = [] // everything written to stderr, by what wrote it
 let captured = []

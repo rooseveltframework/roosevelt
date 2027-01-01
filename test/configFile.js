@@ -84,7 +84,7 @@ describe('config file', () => {
 
   describe('the .env file', () => {
     afterEach(() => {
-      for (const name of ['FROM_FILE', 'ALREADY_SET', 'HTTPS_PORT']) delete process.env[name]
+      for (const name of ['FROM_FILE', 'FROM_EXAMPLE', 'ALREADY_SET', 'HTTPS_PORT']) delete process.env[name]
     })
 
     it('should be loaded before the config file, and leave variables that are already set alone', () => {
@@ -114,6 +114,43 @@ describe('config file', () => {
       captureLogs.start()
       params(dir, { logging: { methods: { warn: true } } })
       assert.match(captureLogs.stop(), /Could not load your app's \.env file: .*EACCES/)
+    })
+
+    it('should make it from the example file when there is none, and load it like any other', () => {
+      const dir = freshDir()
+      fs.outputFileSync(path.join(dir, '.env.example'), 'FROM_EXAMPLE="from the example"\n')
+      fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), 'module.exports = { favicon: process.env.FROM_EXAMPLE }')
+      assert.strictEqual(params(dir).favicon, 'from the example')
+      assert.ok(fs.existsSync(path.join(dir, '.env')))
+    })
+
+    it('should make the .env readable and writable by its owner only, since it will hold passwords', { skip: process.platform === 'win32' && 'windows has no file modes to set' }, () => {
+      const dir = freshDir()
+      fs.outputFileSync(path.join(dir, '.env.example'), 'FROM_EXAMPLE=1\n')
+      params(dir)
+      assert.strictEqual(fs.statSync(path.join(dir, '.env')).mode & 0o777, 0o600)
+    })
+
+    it('should take the name of the example from envExample, and make none when it is false', () => {
+      const dir = freshDir()
+      fs.outputFileSync(path.join(dir, '.env.starter'), 'FROM_EXAMPLE="renamed"\n')
+      fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), 'module.exports = { favicon: process.env.FROM_EXAMPLE }')
+      assert.strictEqual(params(dir, { envExample: '.env.starter' }).favicon, 'renamed')
+
+      const other = freshDir()
+      fs.outputFileSync(path.join(other, '.env.example'), 'FROM_EXAMPLE=1\n')
+      captureLogs.start()
+      params(other, { envExample: false, logging: { methods: { warn: true } } })
+      assert.strictEqual(captureLogs.stop(), '')
+      assert.strictEqual(fs.existsSync(path.join(other, '.env')), false)
+    })
+
+    it('should leave an .env that already exists alone, even when there is an example', () => {
+      const dir = freshDir()
+      fs.outputFileSync(path.join(dir, '.env'), 'FROM_EXAMPLE="mine"\n')
+      fs.outputFileSync(path.join(dir, '.env.example'), 'FROM_EXAMPLE="the example"\n')
+      fs.outputFileSync(path.join(dir, 'roosevelt.config.js'), 'module.exports = { favicon: process.env.FROM_EXAMPLE }')
+      assert.strictEqual(params(dir).favicon, 'mine')
     })
   })
 

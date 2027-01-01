@@ -28,6 +28,8 @@ DATABASE_URL=postgres://user:password@localhost:5432/example
 
 A `.env` file usually has passwords in it, so do not commit it to your repo. If your own code reads these variables before it calls Roosevelt's constructor, put [`process.loadEnvFile()`](https://nodejs.org/api/process.html#processloadenvfilepath) above that code.
 
+If your app has an `.env.example` file, Roosevelt makes your `.env` from it when your app starts without one, so a fresh checkout has something to fill in. The `.env` it makes is readable and writable by its owner only, since it will hold passwords. Roosevelt reads `.env` before it reads your config, so the name of the example can be changed only in Roosevelt's constructor: `envExample: '.env.starter'`, or `envExample: false` to never make one. An `.env` that already exists is never replaced.
+
 Environment variable precedence:
 
 - Variables that are already set when your app starts supersede the ones in your `.env` file.
