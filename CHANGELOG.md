@@ -1,3 +1,9 @@
+## 0.36.0
+
+- Breaking: Changed the default `Content-Security-Policy` to allow inline scripts only when they carry the response's nonce (`cspNonce`), instead of `'unsafe-inline'`. To migrate, add `nonce="{cspNonce}"` to each inline script in your templates, as the app generator's layouts now do for the script that lets check-if-css-is-disabled listen for CSS files that fail to load. Apps that set `contentSecurityPolicy` themselves are unaffected.
+- Added `TRUST_PROXY` as an environment variable for `trustProxy`, ahead of the config file, such as `TRUST_PROXY=loopback` for a test harness that sets visitor addresses with `X-Forwarded-For` from this machine.
+- Updated dependencies.
+
 ## 0.35.4
 
 - Added support for populating your `.env` if it is not set. It does so from a `.env.example` if the app has one.

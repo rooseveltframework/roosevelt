@@ -57,12 +57,16 @@ describe('helmet', () => {
   })
 
   describe('the default content security policy', () => {
-    it('should be helmet\'s own, other than allowing inline scripts and forms that lead to other domains', async () => {
+    it('should be helmet\'s own, other than allowing inline scripts that carry the nonce and forms that lead to other domains', async () => {
       const expected = helmetDefaults()
-      expected['script-src'].push("'unsafe-inline'")
       delete expected['form-action']
 
-      assert.deepStrictEqual(directivesOf(await headersWith({}, 'https')), expected)
+      const directives = directivesOf(await headersWith({}, 'https'))
+      const nonce = directives['script-src'].find(value => value.startsWith("'nonce-"))
+      assert.ok(nonce, `script-src should allow a nonce, got ${JSON.stringify(directives['script-src'])}`)
+      assert.ok(!directives['script-src'].includes("'unsafe-inline'"))
+      directives['script-src'] = directives['script-src'].filter(value => value !== nonce)
+      assert.deepStrictEqual(directives, expected)
     })
 
     // see https://github.com/rooseveltframework/roosevelt/issues/964
@@ -75,7 +79,8 @@ describe('helmet', () => {
       const headers = await headersWith({ helmet: { xFrameOptions: { action: 'deny' } } })
 
       assert.strictEqual(headers['x-frame-options'], 'DENY')
-      assert.ok(directivesOf(headers)['script-src'].includes("'unsafe-inline'"))
+      assert.ok(directivesOf(headers)['script-src'].some(value => value.startsWith("'nonce-")), 'script-src should allow a nonce')
+      assert.ok(!directivesOf(headers)['script-src'].includes("'unsafe-inline'"))
       assert.strictEqual('upgrade-insecure-requests' in directivesOf(headers), false)
     })
   })

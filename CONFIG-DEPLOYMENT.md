@@ -4,7 +4,7 @@
 
 - `localhostOnly` *[Boolean]*: Listen only to requests coming from localhost, in every mode. This is useful where HTTP requests to your app are expected to be proxied through a more traditional web server like Apache or nginx, since it stops anything from reaching your app except through that web server. Default: `false`, but `production-proxy` mode forces it to `true`.
 
-- `trustProxy` *[Number, Boolean, or String]*: How many web servers sit in front of your app. Default: `"auto"`, which means Roosevelt picks for you: `1` in `production-proxy` mode, and `false` in every other mode.
+- `trustProxy` *[Number, Boolean, or String]*: How many web servers sit in front of your app. Default: `"auto"`, which means Roosevelt picks for you: `1` in `production-proxy` mode, and `false` in every other mode. The `TRUST_PROXY` environment variable sets it instead, ahead of the config file, such as `TRUST_PROXY=loopback` for a test harness that sets visitor addresses with `X-Forwarded-For` from this machine.
 
 ## What `trustProxy` is for
 
