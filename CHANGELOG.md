@@ -1,3 +1,7 @@
+## 0.35.4
+
+- Added support for populating your `.env` if it is not set. It does so from a `.env.example` if the app has one.
+
 ## 0.35.3
 
 - Breaking in development mode only: Raised the minimum Node.js version to 22.22.0 or 24.9.0, which `frontendReload` now needs.
