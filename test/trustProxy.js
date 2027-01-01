@@ -115,6 +115,19 @@ describe('trusting a proxy', () => {
     it('should let the app switch it on in a mode that does not do so by default', () => {
       assert.strictEqual(params({ mode: 'production', trustProxy: 1 }).trustProxy, 1)
     })
+
+    it('should take TRUST_PROXY from the environment, ahead of the config file', () => {
+      const was = process.env.TRUST_PROXY
+      try {
+        process.env.TRUST_PROXY = 'loopback'
+        assert.strictEqual(params({ mode: 'production' }).trustProxy, 'loopback')
+        process.env.TRUST_PROXY = '2'
+        assert.strictEqual(params({ mode: 'production' }).trustProxy, 2)
+      } finally {
+        if (was === undefined) delete process.env.TRUST_PROXY
+        else process.env.TRUST_PROXY = was
+      }
+    })
   })
 
   describe('behind a proxy', () => {

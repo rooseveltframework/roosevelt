@@ -210,7 +210,7 @@ To disable multipart forms entirely, set `formidable` to `false`.
 - `helmet` *[Object]*: Parameters to pass to the [helmet](https://github.com/helmetjs/helmet) module. This module helps secure Express apps by setting HTTP response headers.
   - The default options are specified in the [helmet docs](https://helmetjs.github.io/), with the following exceptions that Roosevelt makes to the default `Content-Security-Policy` settings:
     - The `upgrade-insecure-requests` directive is only sent with pages requested over HTTPS. On a page requested over plain HTTP, it would have browsers load the page's CSS, JS, and images over HTTPS, which fails if your app does not serve HTTPS. This change prevents [this bug](https://github.com/rooseveltframework/roosevelt/issues/964).
-    - The `script-src` directive has `'unsafe-inline'` added to it. This makes it possible to use inline scripts. There are many reasons to have them. For example, apps generated with the app generator have one in their layouts so that [check-if-css-is-disabled](https://rooseveltframework.org/docs/check-if-css-is-disabled) can tell when a CSS file fails to load, and some apps use one to set a variable to JSON data from a model for their frontend JS to use. Adding it also means the policy will not stop a script someone manages to inject into one of your pages, so if your app has no inline scripts, it is safer to set a policy without it. If it does have some, you can allow only those, as in the example below.
+    - The `script-src` directive has `cspNonce` added to it, instead of `'unsafe-inline'`. This allows only the inline scripts that carry the response's nonce, and stops a script someone manages to inject into one of your pages, such as through text a visitor typed. External scripts are unaffected: `'self'` still allows the files on your own site. To use a different policy, set `contentSecurityPolicy` yourself, as below.
     - The `form-action` directive has been removed. This makes it possible to submit forms to other domains, and to redirect to another domain after a form is submitted, such as to pay or to sign in.
     - Setting `contentSecurityPolicy` yourself reverses the changes to `script-src` and `form-action`. The change to `upgrade-insecure-requests` applies to your policy as well, unless you set that directive in it: `[]` sends it with every page, and `null` sends it with none.
     - Set `contentSecurityPolicy` to `true` to use helmet's own default policy, with none of these changes.
@@ -219,39 +219,11 @@ To disable multipart forms entirely, set `formidable` to `false`.
   - Helmet is not used in development mode.
   - To disable helmet entirely, set the param to `false`.
 
-Will be set to the following in apps generated with the app generator, other than static sites:
+### The nonce
 
-```javascript
-{
-  contentSecurityPolicy: {
-    directives: {
-      'script-src': ["'self'", "'unsafe-inline'"], // which scripts can run: the app's own files and inline ones
-      'form-action': null // where forms can lead: anywhere, such as another site to pay or sign in
-    }
-  }
-}
-```
+A [nonce](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP#nonces) is a code that Roosevelt makes up for each response: 16 random bytes, written as base64url. Roosevelt gives it to every template as `cspNonce`, and helmet calls the `cspNonce` function from `roosevelt/config` for each response to put `'nonce-<code>'` in the `Content-Security-Policy` header. A browser runs an inline script only when its `nonce` attribute matches the header, so a script that someone injects into a page, without knowing the code for that response, is refused. The code changes on every response, so a script copied from one page does not work on another.
 
-This is the policy Roosevelt uses by default, written out so that you can see and edit it.
-
-Example that only runs the inline scripts in your own templates: *[Object]*
-
-```javascript
-const { cspNonce } = require('roosevelt/config')
-
-module.exports = {
-  helmet: {
-    contentSecurityPolicy: {
-      directives: {
-        'script-src': ["'self'", cspNonce], // which scripts can run: the app's own files, and inline ones that have the nonce
-        'form-action': null // where forms can lead: anywhere, such as another site to pay or sign in
-      }
-    }
-  }
-}
-```
-
-Then add the nonce to each inline script in your templates. Every template is given it as `cspNonce`, and controllers can get it from `res.locals.cspNonce`:
+To allow an inline script, add the nonce to it. Every template is given it as `cspNonce`, and controllers can get it from `res.locals.cspNonce`:
 
 ```html
 <script nonce="{cspNonce}">
@@ -259,16 +231,22 @@ Then add the nonce to each inline script in your templates. Every template is gi
 </script>
 ```
 
-In Teddy 3, its `<inline>` tag can have one too, such as `<inline js="myScript" nonce="{cspNonce}"></inline>` for a script that is in the model.
+In Teddy 3, its `<inline>` tag can have one too, such as `<inline js="myScript" nonce="{cspNonce}"></inline>` for a script that is in the model. Inline styles can be allowed the same way, by adding `cspNonce` to `style-src`.
 
-A [nonce](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP#nonces) is a code that Roosevelt makes up for each response. If someone manages to get a script of their own into one of your pages, it will not have the right code, so browsers will not run it.
+**Example: the layout of every generated app.** The app generator's layouts include an inline script that listens, before any CSS loads, for stylesheet files that fail to load, so that [check-if-css-is-disabled](https://rooseveltframework.org/docs/check-if-css-is-disabled) can tell when CSS is disabled or broken. It has to run even when CSS fails, so it cannot wait for a deferred external file. With the old `'unsafe-inline'` default it ran anyway; with a nonce it runs only because it carries one:
+
+```html
+<!--! this inline script makes it possible for check-if-CSS-is-disabled to listen for any CSS files that fail to load -->
+<script nonce="{cspNonce}">window.addEventListener('error', (event) => { if (event.target?.matches?.('link[rel~=stylesheet i]:not([rel~=alternate i])')) { window.linkTagError = true } }, true)</script>
+```
+
+Generated apps do not set `helmet.contentSecurityPolicy`, so Roosevelt's default above applies. The one exception is an app with no view engine, whose homepage is sent as a file and so cannot carry a per-response nonce; those keep an explicit `'unsafe-inline'` policy. Static sites set no `helmet` at all, since whatever serves their built pages sets the headers.
 
 - Helmet is not used in development mode, so start your app in production mode to try your policy out. The browser's console lists any script it refuses to run.
 - Attributes that run code, such as `onclick`, cannot have a nonce, and helmet's default policy does not allow them. Use `addEventListener` in a script instead.
 - Pages made by the static page generator are the same for everyone, so they cannot have a nonce. Put their scripts in files instead.
 - Browsers can still reuse a page they already have. Roosevelt leaves the nonce out when it checks whether the page has changed.
 - Do not let a proxy or a CDN keep copies of pages that have a nonce. Every visitor would get the same one, so someone could look it up and use it in a script of their own.
-- Inline styles can be allowed the same way, by adding `cspNonce` to `style-src`.
 
 - `logging`: Parameters to pass to [roosevelt-logger](https://rooseveltframework.org/docs/roosevelt-logger). See [roosevelt-logger parameters documentation](https://rooseveltframework.org/docs/roosevelt-logger/latest/configuration.html) for configuration options.
 

@@ -1,7 +1,7 @@
 {
   "name": "roosevelt",
   "description": "🧸 MVC web framework for Node.js designed to make Express easier to use.",
-  "version": "0.35.4",
+  "version": "0.36.0",
   "author": "Roosevelt Framework Team <rooseveltframework@gmail.com>",
   "contributors": [
     {
@@ -75,7 +75,7 @@
     "ejs": "7.0.2",
     "esbuild": "0.28.2",
     "express": "5.3.0",
-    "less": "4.10.0",
+    "less": "4.11.0",
     "node-forge": "1.7.0",
     "pug": "3.0.4",
     "rollup": "5.2.1",
